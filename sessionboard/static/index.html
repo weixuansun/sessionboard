@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sessionboard</title>
+<style>
+:root{
+  --bg:#0f1115;
+  --panel:#151923;
+  --panel2:#1a2030;
+  --border:#262c3a;
+  --border2:#333c4f;
+  --text:#e6e9f0;
+  --muted:#8b93a5;
+  --faint:#5c6474;
+  --accent:#6ea8fe;
+  --gold:#e5c07b;
+  --green:#3fb950;
+  --claude:#d97757;
+  --codex:#10a37f;
+  --kimi:#2f6bff;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  background:var(--bg);color:var(--text);
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+input{font:inherit}
+
+/* ---------- header ---------- */
+#topbar{
+  flex:0 0 auto;height:52px;display:flex;align-items:center;gap:12px;
+  padding:0 16px;border-bottom:1px solid var(--border);background:var(--panel);
+}
+#sb-toggle{
+  width:30px;height:30px;border:1px solid var(--border);border-radius:6px;
+  color:var(--muted);display:flex;align-items:center;justify-content:center;font-size:15px;
+}
+#sb-toggle:hover{color:var(--text);border-color:var(--border2)}
+#topbar h1{font-size:15px;font-weight:650;letter-spacing:.2px}
+#topbar h1 .dot{color:var(--accent)}
+.badge{
+  font-size:11px;padding:2px 8px;border-radius:20px;border:1px solid var(--border2);
+  color:var(--muted);text-transform:uppercase;letter-spacing:.6px;
+}
+.badge.liveness{color:var(--accent);border-color:#2b3a55;background:#16202f}
+#chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-left:6px}
+.chip{
+  font-size:11.5px;padding:2px 9px;border-radius:20px;border:1px solid var(--border);
+  color:var(--muted);background:var(--panel2);white-space:nowrap;
+}
+.chip b{font-weight:600;margin-right:4px}
+.chip.waiting{color:var(--gold);border-color:#4a3f28}
+.chip.running{color:var(--green);border-color:#234a30}
+.chip.idle{color:var(--muted)}
+.chip.unread{color:var(--accent);border-color:#2b3a55}
+#updated{margin-left:auto;font-size:11.5px;color:var(--faint);white-space:nowrap}
+
+/* ---------- connection banner ---------- */
+#connbanner{
+  position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:100;
+  background:#3a2326;border:1px solid #6b3438;color:#f0a8ad;
+  font-size:12px;padding:5px 14px;border-radius:6px;pointer-events:none;
+}
+
+/* ---------- layout ---------- */
+#app{flex:1;display:flex;min-height:0}
+#sidebar{
+  width:300px;flex:0 0 auto;border-right:1px solid var(--border);
+  background:var(--panel);display:flex;flex-direction:column;min-height:0;
+}
+body.sb-collapsed #sidebar{display:none}
+#main{flex:1;min-width:0;overflow-y:auto;padding:18px 20px 40px}
+
+/* ---------- sidebar ---------- */
+.sb-head{padding:12px 12px 8px;border-bottom:1px solid var(--border)}
+.sb-head .sb-title{
+  font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--faint);
+  display:flex;justify-content:space-between;margin-bottom:8px;
+}
+#sb-count{color:var(--muted)}
+#sb-search{
+  width:100%;background:var(--bg);border:1px solid var(--border);border-radius:6px;
+  color:var(--text);padding:6px 10px;font-size:13px;outline:none;
+}
+#sb-search:focus{border-color:var(--accent)}
+#sb-list{flex:1;overflow-y:auto;padding:8px}
+.sb-proj{margin-bottom:4px}
+.sb-proj-name{
+  font-size:11px;text-transform:uppercase;letter-spacing:.7px;color:var(--faint);
+  padding:8px 6px 4px;font-weight:600;
+}
+.sb-day{font-size:10.5px;color:var(--faint);padding:4px 6px 2px}
+.sb-item{
+  padding:7px 8px;border-radius:6px;cursor:pointer;border:1px solid transparent;
+  display:flex;gap:8px;align-items:flex-start;
+}
+.sb-item:hover{background:var(--panel2);border-color:var(--border)}
+.sb-item .t-badge{flex:0 0 auto;margin-top:1px}
+.sb-item .si-body{flex:1;min-width:0}
+.si-prompt{
+  font-size:12.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.si-meta{font-size:11px;color:var(--faint);margin-top:2px;display:flex;gap:8px;align-items:center}
+.pin-btn{
+  font-size:10.5px;color:var(--accent);border:1px solid #2b3a55;border-radius:4px;
+  padding:1px 7px;background:#16202f;flex:0 0 auto;
+}
+.pin-btn:hover{background:#1c2a42}
+.sb-empty{padding:20px 12px;color:var(--faint);font-size:12.5px;text-align:center}
+
+/* ---------- board cards ---------- */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{
+  background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  padding:13px 14px;cursor:pointer;display:flex;flex-direction:column;gap:8px;
+  transition:border-color .15s,transform .15s,box-shadow .15s;
+}
+.card:hover{border-color:var(--border2);transform:translateY(-1px);box-shadow:0 4px 18px rgba(0,0,0,.35)}
+.card.glow{border-color:#33465f;box-shadow:0 0 0 1px rgba(110,168,254,.18),0 0 22px rgba(110,168,254,.08)}
+.card.glow:hover{border-color:var(--accent)}
+.card-top{display:flex;align-items:center;gap:8px}
+.t-badge{
+  font-size:10.5px;font-weight:650;padding:2px 8px;border-radius:5px;
+  letter-spacing:.3px;white-space:nowrap;
+}
+.t-badge.claude{background:#2c1d16;color:var(--claude);border:1px solid #4a2f22}
+.t-badge.codex{background:#12261f;color:var(--codex);border:1px solid #1d4436}
+.t-badge.kimi{background:#14203c;color:#7ba3ff;border:1px solid #24365e}
+.card-proj{font-weight:650;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.pin-marker{font-size:11px;color:var(--gold)}
+.card-prompt{
+  color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.card-mid{display:flex;align-items:center;gap:8px}
+.pill{
+  font-size:11px;font-weight:600;padding:2px 10px;border-radius:20px;white-space:nowrap;
+}
+.pill.waiting{color:var(--gold);background:#2b2517;border:1px solid #4a3f28}
+.pill.running{color:var(--green);background:#14251b;border:1px solid #234a30;position:relative}
+.pill.running::before{
+  content:"";display:inline-block;width:6px;height:6px;border-radius:50%;
+  background:var(--green);margin-right:6px;vertical-align:1px;
+  animation:pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.pill.idle{color:var(--muted);background:var(--panel2);border:1px solid var(--border2)}
+.pill.done_unread{color:var(--accent);background:#16202f;border:1px solid #2b3a55}
+.pill.history{color:var(--faint);background:var(--panel2);border:1px solid var(--border)}
+.card-action{
+  font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;flex:1;min-width:0;
+}
+.card-bottom{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  border-top:1px solid var(--border);padding-top:8px;margin-top:2px;
+}
+.rel-time{font-size:11px;color:var(--faint)}
+.collapse-btn{
+  font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:5px;
+  padding:2px 8px;
+}
+.collapse-btn:hover{color:var(--text);border-color:var(--border2);background:var(--panel2)}
+.empty-board{
+  color:var(--faint);text-align:center;padding:80px 20px;font-size:14px;
+  border:1px dashed var(--border);border-radius:10px;margin-top:8px;
+}
+
+/* ---------- detail / workflow ---------- */
+.detail-head{display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.back-btn{
+  border:1px solid var(--border);border-radius:6px;padding:5px 12px;color:var(--muted);
+  font-size:12.5px;background:var(--panel);
+}
+.back-btn:hover{color:var(--text);border-color:var(--border2)}
+.detail-title{font-size:15px;font-weight:650;display:flex;align-items:center;gap:10px;min-width:0}
+.detail-title .proj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.summary{
+  background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  margin-bottom:22px;overflow:hidden;
+}
+.summary .row{display:flex;gap:14px;padding:10px 14px;border-bottom:1px solid var(--border)}
+.summary .row:last-child{border-bottom:none}
+.summary .lbl{
+  flex:0 0 130px;font-size:11px;text-transform:uppercase;letter-spacing:.7px;
+  color:var(--faint);padding-top:2px;font-weight:600;
+}
+.summary .val{flex:1;min-width:0;font-size:13px;color:var(--text);word-break:break-word}
+.summary .val .pill{margin-left:8px}
+.summary .val.muted{color:var(--muted)}
+
+.rail{position:relative;padding-left:26px}
+.rail::before{
+  content:"";position:absolute;left:8px;top:6px;bottom:6px;width:2px;background:var(--border);
+  border-radius:2px;
+}
+.turn{margin-bottom:26px;position:relative}
+.turn-node{display:flex;gap:12px;align-items:flex-start;position:relative}
+.avatar{
+  position:absolute;left:-26px;top:0;width:18px;height:18px;border-radius:50%;
+  background:#233052;border:1px solid var(--accent);color:var(--accent);
+  font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;
+}
+.turn-prompt{
+  background:var(--panel);border:1px solid var(--border);border-radius:8px;
+  padding:8px 12px;font-size:13px;word-break:break-word;max-width:760px;
+}
+.turn-ts{font-size:11px;color:var(--faint);margin-top:4px}
+.steps{margin:10px 0 0 10px;display:flex;flex-direction:column;gap:5px}
+.step{
+  display:flex;align-items:flex-start;gap:10px;padding:5px 8px;border-radius:6px;
+  max-width:760px;
+}
+.step.clickable{cursor:pointer}
+.step.clickable:hover{background:var(--panel)}
+.step-ic{
+  flex:0 0 auto;width:20px;height:20px;border-radius:5px;font-size:10.5px;font-weight:700;
+  display:flex;align-items:center;justify-content:center;border:1px solid;margin-top:1px;
+}
+.step-body{flex:1;min-width:0}
+.step-label{font-size:12.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.step-detail{
+  font-size:11.5px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.step-count{
+  flex:0 0 auto;font-size:10.5px;color:var(--accent);background:#16202f;
+  border:1px solid #2b3a55;border-radius:10px;padding:1px 8px;margin-top:2px;
+}
+.step-ts{flex:0 0 auto;font-size:10.5px;color:var(--faint);margin-top:4px}
+.fold-caret{flex:0 0 auto;color:var(--faint);font-size:10px;margin-top:5px;width:12px}
+.sub-steps{margin-left:15px;display:flex;flex-direction:column;gap:5px}
+
+.subbranch{
+  margin:6px 0 6px 15px;padding:8px 12px 10px;border-left:2px solid #3a2d52;
+  border-bottom-left-radius:8px;background:#17152766;max-width:720px;
+  position:relative;
+}
+.subbranch::before{
+  content:"";position:absolute;left:-2px;top:-6px;width:12px;height:2px;background:#3a2d52;
+}
+.sub-head{
+  font-size:12px;font-weight:650;color:#c9a8e8;display:flex;align-items:center;gap:8px;
+  margin-bottom:6px;
+}
+.sub-conc{
+  margin-top:8px;font-size:12px;color:var(--muted);border-top:1px dashed var(--border);
+  padding-top:6px;word-break:break-word;
+}
+.sub-conc .cl{color:var(--faint);font-size:10.5px;text-transform:uppercase;letter-spacing:.6px;margin-right:6px}
+
+.conclusion-node{
+  margin:10px 0 0 10px;max-width:760px;background:#14251b;border:1px solid #234a30;
+  border-radius:8px;padding:9px 12px;font-size:12.5px;color:#b8dcc4;word-break:break-word;
+}
+.conclusion-node .cl{
+  display:block;font-size:10px;text-transform:uppercase;letter-spacing:.8px;
+  color:var(--green);font-weight:700;margin-bottom:3px;
+}
+.detail-loading,.detail-error{color:var(--faint);padding:40px;text-align:center}
+
+/* ---------- unauthorized ---------- */
+#unauthorized{
+  position:fixed;inset:0;z-index:200;background:var(--bg);
+  display:flex;align-items:center;justify-content:center;
+}
+#unauthorized .box{
+  text-align:center;color:var(--muted);border:1px solid var(--border);border-radius:10px;
+  padding:36px 44px;background:var(--panel);font-size:14px;max-width:480px;
+}
+#unauthorized .box b{color:var(--text)}
+#unauthorized code{
+  background:var(--bg);border:1px solid var(--border);border-radius:4px;
+  padding:1px 6px;color:var(--accent);font-size:12.5px;
+}
+
+[hidden]{display:none !important}
+
+/* ---------- narrow screens ---------- */
+@media (max-width:860px){
+  #sidebar{
+    position:fixed;top:52px;bottom:0;left:0;z-index:40;background:var(--panel);
+    box-shadow:4px 0 24px rgba(0,0,0,.5);
+  }
+  #chips{display:none}
+  .summary .lbl{flex-basis:96px}
+}
+</style>
+</head>
+<body>
+
+<header id="topbar">
+  <button id="sb-toggle" title="Toggle history sidebar">☰</button>
+  <h1>session<span class="dot">board</span></h1>
+  <span class="badge liveness" id="liveness">—</span>
+  <div id="chips"></div>
+  <span id="updated">not yet updated</span>
+</header>
+
+<div id="connbanner" hidden>connection lost — retrying…</div>
+
+<div id="app">
+  <aside id="sidebar">
+    <div class="sb-head">
+      <div class="sb-title"><span>History</span><span id="sb-count">0</span></div>
+      <input id="sb-search" type="text" placeholder="Search project or prompt…" autocomplete="off">
+    </div>
+    <div id="sb-list"></div>
+  </aside>
+  <main id="main">
+    <div id="board"></div>
+    <div id="detail" hidden></div>
+  </main>
+</div>
+
+<div id="unauthorized" hidden>
+  <div class="box">
+    <b>Unauthorized</b><br><br>
+    Open the URL with <code>?token=…</code> printed at server startup.
+  </div>
+</div>
+
+<script>
+'use strict';
+
+/* ================= helpers ================= */
+
+function $(id){ return document.getElementById(id); }
+
+function el(tag, cls, txt){
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt !== undefined && txt !== null) e.textContent = String(txt);
+  return e;
+}
+
+let serverOffset = 0;          // serverNow - localNow, refreshed each poll
+function nowMs(){ return Date.now() + serverOffset; }
+
+function rel(ts){
+  if (!ts) return '—';
+  let d = nowMs() - ts;
+  if (d < 0) d = 0;
+  const s = Math.floor(d / 1000);
+  if (s < 60) return s + 's ago';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + 'm ago';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + 'h ago';
+  return Math.floor(h / 24) + 'd ago';
+}
+
+function fmtClock(ts){
+  if (!ts) return '';
+  const d = new Date(ts);
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+function fmtDay(ts){
+  if (!ts) return 'unknown date';
+  return new Date(ts).toLocaleDateString(undefined, {year:'numeric', month:'short', day:'numeric'});
+}
+
+function dayKey(ts){
+  const d = new Date(ts || 0);
+  return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+}
+
+/* ================= constants ================= */
+
+const TOOLS = {
+  claude: {label: 'Claude Code', cls: 'claude'},
+  codex:  {label: 'Codex',       cls: 'codex'},
+  kimi:   {label: 'Kimi',        cls: 'kimi'}
+};
+function toolInfo(t){ return TOOLS[t] || {label: t || '?', cls: 'kimi'}; }
+
+const KIND = {
+  read:     {ic:'R',  c:'#6ea8fe', bg:'#16202f', bd:'#2b3a55', verb:'Read',     one:'file',      many:'files'},
+  edit:     {ic:'E',  c:'#e5c07b', bg:'#2b2517', bd:'#4a3f28', verb:'Edited',   one:'file',      many:'files'},
+  write:    {ic:'W',  c:'#d19a66', bg:'#2a2118', bd:'#4a3a26', verb:'Wrote',    one:'file',      many:'files'},
+  bash:     {ic:'$',  c:'#98c379', bg:'#182518', bd:'#2c4527', verb:'Ran',      one:'command',   many:'commands'},
+  test:     {ic:'✓', c:'#3fb950', bg:'#14251b', bd:'#234a30', verb:'Test',     one:'run',       many:'runs'},
+  search:   {ic:'S',  c:'#56b6c2', bg:'#14242a', bd:'#25424b', verb:'Searched', one:'query',     many:'queries'},
+  subagent: {ic:'A',  c:'#c678dd', bg:'#241a2e', bd:'#3a2d52', verb:'Spawned',  one:'subagent',  many:'subagents'},
+  web:      {ic:'G',  c:'#56b6c2', bg:'#14242a', bd:'#25424b', verb:'Web',      one:'request',   many:'requests'},
+  todo:     {ic:'☑', c:'#8b93a5', bg:'#1a2030', bd:'#333c4f', verb:'Todos',    one:'update',    many:'updates'},
+  other:    {ic:'•',  c:'#8b93a5', bg:'#1a2030', bd:'#333c4f', verb:'Step',     one:'step',      many:'steps'}
+};
+function kindInfo(k){ return KIND[k] || KIND.other; }
+
+const STATE_LABEL = {
+  waiting: 'waiting',
+  running: 'running',
+  idle: 'idle',
+  done_unread: 'done · unread',
+  history: 'history'
+};
+
+/* ================= state ================= */
+
+let board = null;               // last /api/sessions payload
+let lastPollAt = 0;             // local ms of last successful board poll
+let route = {view: 'board'};
+let workflow = null;            // last detail payload
+let expandedFolds = new Set();  // fold keys that are expanded
+let seenSentFor = null;
+let searchText = '';
+
+/* ================= network ================= */
+
+function showUnauthorized(){
+  $('unauthorized').hidden = false;
+}
+function connLost(){ $('connbanner').hidden = false; }
+function connOk(){ $('connbanner').hidden = true; $('unauthorized').hidden = true; }
+
+async function apiGet(path){
+  const r = await fetch(path);
+  if (r.status === 401){ showUnauthorized(); throw new Error('unauthorized'); }
+  if (!r.ok) throw new Error('http ' + r.status);
+  connOk();
+  return r.json();
+}
+
+async function apiPost(path, body){
+  try{
+    const r = await fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body || {})
+    });
+    if (r.status === 401){ showUnauthorized(); return null; }
+    connOk();
+    return r.json().catch(() => null);
+  }catch(e){ connLost(); return null; }
+}
+
+async function loadBoard(){
+  try{
+    const d = await apiGet('/api/sessions');
+    serverOffset = (d.now || Date.now()) - Date.now();
+    board = d;
+    lastPollAt = Date.now();
+    renderHeader();
+    renderBoard();
+    renderSidebar();
+  }catch(e){
+    if (e.message !== 'unauthorized') connLost();
+  }
+}
+
+async function loadDetail(){
+  if (route.view !== 'detail') return;
+  try{
+    const d = await apiGet('/api/sessions/' + encodeURIComponent(route.tool) + '/' + encodeURIComponent(route.id));
+    workflow = d;
+    renderDetail();
+  }catch(e){
+    if (e.message !== 'unauthorized') connLost();
+  }
+}
+
+/* ================= header ================= */
+
+function renderHeader(){
+  if (!board) return;
+  $('liveness').textContent = board.liveness === 'ps' ? 'ps' : (board.liveness || 'heuristic');
+  const counts = {waiting:0, running:0, idle:0, done_unread:0};
+  (board.sessions || []).forEach(s => { if (counts[s.state] !== undefined) counts[s.state]++; });
+  const chips = $('chips');
+  chips.replaceChildren();
+  const defs = [
+    ['waiting', counts.waiting, 'waiting'],
+    ['running', counts.running, 'running'],
+    ['idle', counts.idle, 'idle'],
+    ['unread', counts.done_unread, 'unread']
+  ];
+  defs.forEach(([cls, n, label]) => {
+    if (!n) return;
+    const c = el('span', 'chip ' + cls);
+    c.appendChild(el('b', null, n));
+    c.appendChild(document.createTextNode(label));
+    chips.appendChild(c);
+  });
+  if (!chips.children.length) chips.appendChild(el('span', 'chip', 'no active sessions'));
+}
+
+setInterval(() => {
+  if (!lastPollAt) return;
+  const s = Math.max(0, Math.floor((Date.now() - lastPollAt) / 1000));
+  $('updated').textContent = 'updated ' + s + 's ago';
+}, 1000);
+
+/* ================= board ================= */
+
+function stateRank(s){
+  if (s.state === 'waiting' || s.state === 'done_unread') return 0;
+  if (s.state === 'running') return 1;
+  if (s.state === 'idle') return 2;
+  return 3;
+}
+
+function toolBadge(tool){
+  const t = toolInfo(tool);
+  return el('span', 't-badge ' + t.cls, t.label);
+}
+
+function statusPill(state){
+  return el('span', 'pill ' + (state || 'idle'), STATE_LABEL[state] || state || 'unknown');
+}
+
+function sessionPath(s){
+  return '#/s/' + encodeURIComponent(s.tool) + '/' + encodeURIComponent(s.id);
+}
+
+function renderBoard(){
+  const root = $('board');
+  const sessions = (board && board.sessions) || [];
+  const cards = sessions
+    .filter(s => s.state !== 'history' || s.pinned)
+    .sort((a, b) => stateRank(a) - stateRank(b) || (b.updated_at || 0) - (a.updated_at || 0));
+
+  root.replaceChildren();
+  if (!cards.length){
+    root.appendChild(el('div', 'empty-board',
+      'No active sessions. Start a Claude Code, Codex, or Kimi session and it will show up here.'));
+    return;
+  }
+  const grid = el('div', 'grid');
+  cards.forEach(s => {
+    const glow = (s.state === 'waiting' || s.state === 'done_unread');
+    const card = el('div', 'card' + (glow ? ' glow' : ''));
+
+    const top = el('div', 'card-top');
+    top.appendChild(toolBadge(s.tool));
+    top.appendChild(el('span', 'card-proj', s.project || s.cwd || '(unknown project)'));
+    if (s.pinned) top.appendChild(el('span', 'pin-marker', '📌 pinned'));
+    card.appendChild(top);
+
+    card.appendChild(el('div', 'card-prompt', s.first_prompt || '—'));
+
+    const mid = el('div', 'card-mid');
+    mid.appendChild(statusPill(s.state));
+    mid.appendChild(el('span', 'card-action', s.last_action || '—'));
+    card.appendChild(mid);
+
+    const bottom = el('div', 'card-bottom');
+    bottom.appendChild(el('span', 'rel-time', rel(s.updated_at)));
+    const col = el('button', 'collapse-btn', '▼ history');
+    col.title = 'Collapse to history';
+    col.addEventListener('click', ev => {
+      ev.stopPropagation();
+      apiPost('/api/sessions/' + encodeURIComponent(s.tool) + '/' + encodeURIComponent(s.id) + '/collapse',
+        {value: true}).then(loadBoard);
+    });
+    bottom.appendChild(col);
+    card.appendChild(bottom);
+
+    card.addEventListener('click', () => { location.hash = sessionPath(s); });
+    grid.appendChild(card);
+  });
+  root.appendChild(grid);
+}
+
+/* ================= sidebar ================= */
+
+function renderSidebar(){
+  const list = $('sb-list');
+  const st = list.scrollTop;
+  list.replaceChildren();
+
+  const sessions = (board && board.sessions) || [];
+  const hist = sessions.filter(s => s.state === 'history' && !s.pinned);
+  $('sb-count').textContent = hist.length + (hist.length === 1 ? ' session' : ' sessions');
+
+  const q = searchText.trim().toLowerCase();
+  const filtered = q
+    ? hist.filter(s =>
+        (s.project || '').toLowerCase().includes(q) ||
+        (s.first_prompt || '').toLowerCase().includes(q))
+    : hist;
+
+  if (!filtered.length){
+    list.appendChild(el('div', 'sb-empty',
+      hist.length ? 'No history matches your search.' : 'No history yet. Collapsed sessions will appear here.'));
+    list.scrollTop = st;
+    return;
+  }
+
+  // group: project -> day -> sessions
+  const byProj = new Map();
+  filtered.forEach(s => {
+    const p = s.project || s.cwd || '(unknown project)';
+    if (!byProj.has(p)) byProj.set(p, new Map());
+    const byDay = byProj.get(p);
+    const dk = dayKey(s.updated_at);
+    if (!byDay.has(dk)) byDay.set(dk, {ts: s.updated_at || 0, items: []});
+    byDay.get(dk).items.push(s);
+    if ((s.updated_at || 0) > byDay.get(dk).ts) byDay.get(dk).ts = s.updated_at;
+  });
+
+  const projs = [...byProj.entries()].map(([name, byDay]) => {
+    let latest = 0;
+    byDay.forEach(d => { if (d.ts > latest) latest = d.ts; });
+    return {name, byDay, latest};
+  }).sort((a, b) => b.latest - a.latest);
+
+  projs.forEach(p => {
+    const wrap = el('div', 'sb-proj');
+    wrap.appendChild(el('div', 'sb-proj-name', p.name));
+    const days = [...p.byDay.values()].sort((a, b) => b.ts - a.ts);
+    days.forEach(d => {
+      wrap.appendChild(el('div', 'sb-day', fmtDay(d.ts)));
+      d.items.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+      d.items.forEach(s => {
+        const item = el('div', 'sb-item');
+        item.appendChild(toolBadge(s.tool));
+        const body = el('div', 'si-body');
+        body.appendChild(el('div', 'si-prompt', s.first_prompt || '—'));
+        const meta = el('div', 'si-meta');
+        meta.appendChild(el('span', null, rel(s.updated_at)));
+        const pin = el('button', 'pin-btn', '↑ pin');
+        pin.title = 'Pin back to canvas';
+        pin.addEventListener('click', ev => {
+          ev.stopPropagation();
+          apiPost('/api/sessions/' + encodeURIComponent(s.tool) + '/' + encodeURIComponent(s.id) + '/pin',
+            {value: true}).then(loadBoard);
+        });
+        meta.appendChild(pin);
+        body.appendChild(meta);
+        item.appendChild(body);
+        item.addEventListener('click', () => { location.hash = sessionPath(s); });
+        wrap.appendChild(item);
+      });
+    });
+    list.appendChild(wrap);
+  });
+  list.scrollTop = st;
+}
+
+$('sb-search').addEventListener('input', ev => {
+  searchText = ev.target.value || '';
+  renderSidebar();
+});
+
+$('sb-toggle').addEventListener('click', () => {
+  document.body.classList.toggle('sb-collapsed');
+});
+if (window.innerWidth <= 860) document.body.classList.add('sb-collapsed');
+
+/* ================= workflow detail ================= */
+
+function foldKey(prefix, kind, pos){ return prefix + '|' + kind + '|' + pos; }
+
+function groupSteps(steps){
+  const groups = [];
+  (steps || []).forEach((st, i) => {
+    const kind = (st && st.kind) || 'other';
+    const last = groups[groups.length - 1];
+    if (last && last.kind === kind) last.steps.push(st);
+    else groups.push({kind: kind, steps: [st], pos: i});
+  });
+  return groups;
+}
+
+function stepIcon(kind){
+  const k = kindInfo(kind);
+  const ic = el('span', 'step-ic', k.ic);
+  ic.style.color = k.c;
+  ic.style.background = k.bg;
+  ic.style.borderColor = k.bd;
+  return ic;
+}
+
+function stepNode(st, clickable){
+  const node = el('div', 'step' + (clickable ? ' clickable' : ''));
+  node.appendChild(el('span', 'fold-caret', clickable ? '▸' : ''));
+  node.appendChild(stepIcon(st.kind));
+  const body = el('div', 'step-body');
+  body.appendChild(el('div', 'step-label', st.label || st.kind || 'step'));
+  if (st.detail) body.appendChild(el('div', 'step-detail', st.detail));
+  node.appendChild(body);
+  if (st.ts) node.appendChild(el('span', 'step-ts', fmtClock(st.ts)));
+  return node;
+}
+
+function findSubagent(turn, id){
+  const subs = (turn && turn.subagents) || [];
+  for (const s of subs) if (s && s.id === id) return s;
+  return null;
+}
+
+function renderSubagent(container, sub, keyPrefix){
+  const branch = el('div', 'subbranch');
+  const head = el('div', 'sub-head');
+  head.appendChild(stepIcon('subagent'));
+  head.appendChild(el('span', null, sub.label || 'subagent'));
+  branch.appendChild(head);
+
+  const stepsWrap = el('div', 'sub-steps');
+  renderSteps(stepsWrap, sub.steps || [], {turn: null, subagents: sub.subagents || [], prefix: keyPrefix + '/sub:' + (sub.id || 'x')});
+  branch.appendChild(stepsWrap);
+
+  const conc = el('div', 'sub-conc');
+  conc.appendChild(el('span', 'cl', 'result'));
+  conc.appendChild(document.createTextNode(sub.conclusion || '—'));
+  branch.appendChild(conc);
+
+  container.appendChild(branch);
+}
+
+function renderStepWithBranch(container, st, ctx, groupPos){
+  container.appendChild(stepNode(st || {}, false));
+  if (st && st.subagent_id){
+    const sub = findSubagent(ctx.turn, st.subagent_id);
+    if (sub) renderSubagent(container, sub, ctx.prefix + '|sa' + groupPos);
+  }
+}
+
+function renderSteps(container, steps, ctx){
+  const groups = groupSteps(steps);
+  groups.forEach(g => {
+    if (g.steps.length === 1){
+      renderStepWithBranch(container, g.steps[0], ctx, g.pos);
+      return;
+    }
+    const key = foldKey(ctx.prefix, g.kind, g.pos);
+    const k = kindInfo(g.kind);
+    const expanded = expandedFolds.has(key);
+
+    const head = el('div', 'step clickable');
+    head.appendChild(el('span', 'fold-caret', expanded ? '▾' : '▸'));
+    head.appendChild(stepIcon(g.kind));
+    const body = el('div', 'step-body');
+    body.appendChild(el('div', 'step-label',
+      k.verb + ' ' + g.steps.length + ' ' + (g.steps.length === 1 ? k.one : k.many)));
+    const firstDetail = g.steps[0] && g.steps[0].detail;
+    if (!expanded && firstDetail) body.appendChild(el('div', 'step-detail', firstDetail));
+    head.appendChild(body);
+    head.appendChild(el('span', 'step-count', g.steps.length));
+    const lastTs = g.steps[g.steps.length - 1] && g.steps[g.steps.length - 1].ts;
+    if (lastTs) head.appendChild(el('span', 'step-ts', fmtClock(lastTs)));
+    head.addEventListener('click', () => {
+      if (expandedFolds.has(key)) expandedFolds.delete(key);
+      else expandedFolds.add(key);
+      renderDetail();
+    });
+    container.appendChild(head);
+
+    if (expanded){
+      const sub = el('div', 'sub-steps');
+      g.steps.forEach(st => renderStepWithBranch(sub, st, ctx, g.pos));
+      container.appendChild(sub);
+    }
+  });
+}
+
+function renderDetail(){
+  const root = $('detail');
+  const main = $('main');
+  const scrollTop = main.scrollTop;
+  root.replaceChildren();
+
+  if (!workflow){
+    root.appendChild(el('div', 'detail-loading', 'Loading session…'));
+    main.scrollTop = scrollTop;
+    return;
+  }
+  const d = workflow;
+
+  const head = el('div', 'detail-head');
+  const back = el('button', 'back-btn', '← Board');
+  back.addEventListener('click', () => { location.hash = ''; });
+  head.appendChild(back);
+  const title = el('div', 'detail-title');
+  title.appendChild(toolBadge(d.tool));
+  title.appendChild(el('span', 'proj', d.project || d.cwd || '(unknown project)'));
+  head.appendChild(title);
+  root.appendChild(head);
+
+  // summary panel
+  const sum = el('div', 'summary');
+
+  const r1 = el('div', 'row');
+  r1.appendChild(el('div', 'lbl', "What it's doing"));
+  r1.appendChild(el('div', 'val', d.first_prompt || '—'));
+  sum.appendChild(r1);
+
+  const r2 = el('div', 'row');
+  r2.appendChild(el('div', 'lbl', 'Where it is'));
+  const v2 = el('div', 'val muted');
+  v2.appendChild(document.createTextNode(d.last_action || '—'));
+  v2.appendChild(statusPill(d.state));
+  r2.appendChild(v2);
+  sum.appendChild(r2);
+
+  const turns = d.turns || [];
+  const lastTurn = turns.length ? turns[turns.length - 1] : null;
+  const r3 = el('div', 'row');
+  r3.appendChild(el('div', 'lbl', 'Latest conclusion'));
+  r3.appendChild(el('div', 'val' + (lastTurn && lastTurn.conclusion ? '' : ' muted'),
+    (lastTurn && lastTurn.conclusion) || '—'));
+  sum.appendChild(r3);
+
+  root.appendChild(sum);
+
+  // turn rail
+  const rail = el('div', 'rail');
+  if (!turns.length){
+    rail.appendChild(el('div', 'detail-loading', 'No turns recorded yet.'));
+  }
+  const sessionKey = (d.tool || route.tool) + '/' + (d.id || route.id);
+  turns.forEach((t, ti) => {
+    const turn = el('div', 'turn');
+
+    const tn = el('div', 'turn-node');
+    tn.appendChild(el('span', 'avatar', 'U'));
+    const tb = el('div', null);
+    tb.appendChild(el('div', 'turn-prompt', (t && t.prompt) || '—'));
+    tn.appendChild(tb);
+    turn.appendChild(tn);
+    turn.appendChild(el('div', 'turn-ts',
+      'turn ' + ((t && t.index !== undefined && t.index !== null) ? t.index : ti + 1) +
+      (t && t.started_at ? ' · ' + fmtClock(t.started_at) + ' · ' + rel(t.started_at) : '')));
+
+    const stepsWrap = el('div', 'steps');
+    renderSteps(stepsWrap, (t && t.steps) || [], {
+      turn: t,
+      subagents: (t && t.subagents) || [],
+      prefix: sessionKey + '|t' + ti
+    });
+    turn.appendChild(stepsWrap);
+
+    if (t && t.conclusion){
+      const conc = el('div', 'conclusion-node');
+      conc.appendChild(el('span', 'cl', 'Conclusion'));
+      conc.appendChild(document.createTextNode(t.conclusion));
+      turn.appendChild(conc);
+    }
+
+    rail.appendChild(turn);
+  });
+  root.appendChild(rail);
+
+  main.scrollTop = scrollTop;
+}
+
+/* ================= routing ================= */
+
+function updateRoute(){
+  const h = location.hash || '';
+  const m = h.match(/^#\/s\/([^/]+)\/(.+)$/);
+  if (m){
+    route = {view: 'detail', tool: decodeURIComponent(m[1]), id: decodeURIComponent(m[2])};
+  }else{
+    route = {view: 'board'};
+  }
+  $('board').hidden = route.view !== 'board';
+  $('detail').hidden = route.view !== 'detail';
+  if (route.view === 'detail'){
+    const key = route.tool + '/' + route.id;
+    if (seenSentFor !== key){
+      seenSentFor = key;
+      apiPost('/api/sessions/' + encodeURIComponent(route.tool) + '/' + encodeURIComponent(route.id) + '/seen', {});
+    }
+    workflow = null;
+    renderDetail();
+    loadDetail();
+  }else{
+    renderBoard();
+  }
+}
+
+window.addEventListener('hashchange', updateRoute);
+
+/* ================= boot & polling ================= */
+
+updateRoute();
+loadBoard();
+setInterval(() => {
+  loadBoard();
+  if (route.view === 'detail') loadDetail();
+}, 3000);
+</script>
+</body>
+</html>

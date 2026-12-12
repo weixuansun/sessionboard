@@ -1,0 +1,218 @@
+import http.client
+import json
+import os
+import stat
+import threading
+
+import pytest
+
+from conftest import CLAUDE_ROOT, CODEX_ROOT, KIMI_ROOT, BASE_MS
+
+from sessionboard.server import Dashboard, build_server, load_or_create_token
+from sessionboard.store import StateStore
+
+TOKEN = "test-token-123"
+
+NOW = BASE_MS + 10_000  # demo-style: just after the latest fixture event
+
+
+@pytest.fixture()
+def server(tmp_path):
+    store = StateStore(str(tmp_path / "state.json"))
+    dash = Dashboard(
+        {"claude": CLAUDE_ROOT, "codex": CODEX_ROOT, "kimi": KIMI_ROOT},
+        store, liveness=None, now_fn=lambda: NOW)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    port = httpd.server_address[1]
+    yield port, store
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.fixture()
+def noauth_server(tmp_path):
+    store = StateStore(str(tmp_path / "state.json"))
+    dash = Dashboard({"claude": CLAUDE_ROOT, "codex": CODEX_ROOT,
+                      "kimi": KIMI_ROOT},
+                     store, liveness=None, now_fn=lambda: NOW)
+    httpd = build_server("127.0.0.1", 0, dash, None)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd.server_address[1]
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def req(port, method, path, headers=None, body=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    payload = json.dumps(body) if body is not None else None
+    h = dict(headers or {})
+    if payload is not None:
+        h["Content-Type"] = "application/json"
+    conn.request(method, path, body=payload, headers=h)
+    res = conn.getresponse()
+    data = res.read()
+    conn.close()
+    return res.status, dict(res.getheaders()), data
+
+
+def bearer():
+    return {"Authorization": f"Bearer {TOKEN}"}
+
+
+# ------------------------------------------------------------------- auth
+
+def test_api_401_without_token(server):
+    port, _ = server
+    status, _, data = req(port, "GET", "/api/sessions")
+    assert status == 401
+    assert json.loads(data) == {"error": "unauthorized"}
+
+
+def test_page_401_without_token_html(server):
+    port, _ = server
+    status, _, data = req(port, "GET", "/",
+                          headers={"Accept": "text/html"})
+    assert status == 401
+    assert b"token" in data.lower()
+    assert b"<html" in data.lower()
+
+
+def test_401_wrong_token(server):
+    port, _ = server
+    status, _, _ = req(port, "GET", "/api/sessions",
+                       headers={"Authorization": "Bearer nope"})
+    assert status == 401
+    status, _, _ = req(port, "GET", "/api/sessions?token=nope")
+    assert status == 401
+
+
+def test_200_with_bearer(server):
+    port, _ = server
+    status, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["liveness"] == "heuristic"
+    assert payload["now"] == NOW
+    assert len(payload["sessions"]) == 6
+
+
+def test_query_token_redirects_and_sets_cookie(server):
+    port, _ = server
+    status, headers, _ = req(port, "GET", "/?token=" + TOKEN)
+    assert status == 302
+    assert headers["Location"] == "/"
+    cookie = headers["Set-Cookie"]
+    assert "sb_token=" + TOKEN in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=Strict" in cookie
+    # the cookie alone now authorizes requests
+    status, _, data = req(port, "GET", "/api/sessions",
+                          headers={"Cookie": f"sb_token={TOKEN}"})
+    assert status == 200
+
+
+def test_no_auth_mode(noauth_server):
+    status, _, data = req(noauth_server, "GET", "/api/sessions")
+    assert status == 200
+    assert len(json.loads(data)["sessions"]) == 6
+
+
+def test_post_foreign_origin_rejected(server):
+    port, _ = server
+    headers = bearer()
+    headers["Origin"] = "http://evil.example.com"
+    status, _, _ = req(port, "POST",
+                       "/api/sessions/claude/x/collapse",
+                       headers=headers, body={})
+    assert status == 403
+
+
+def test_token_file_created_0600_and_reused(tmp_path):
+    path = str(tmp_path / "sub" / "token")
+    t1 = load_or_create_token(path)
+    assert t1
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    assert mode == 0o600
+    t2 = load_or_create_token(path)
+    assert t1 == t2  # reused on second start
+
+
+# ------------------------------------------------------------ API behavior
+
+def test_states_across_fixtures(server):
+    port, _ = server
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    states = {s["id"]: s["state"]
+              for s in json.loads(data)["sessions"]}
+    assert states["session_k2222222-0000-4000-8000-000000000022"] == "running"
+    assert states["bbbb2222-0000-4000-8000-000000000002"] == "running"
+    assert states["aaaa1111-0000-4000-8000-000000000001"] == "waiting"
+    assert states["cccc3333-0000-4000-8000-000000000003"] == "waiting"
+    assert states["dddd4444-0000-4000-8000-000000000004"] == "idle"
+    assert states["session_k1111111-0000-4000-8000-000000000011"] == \
+        "done_unread"
+
+
+def test_full_workflow_marks_seen(server):
+    port, store = server
+    sid = "session_k1111111-0000-4000-8000-000000000011"
+    status, _, data = req(port, "GET", f"/api/sessions/kimi/{sid}",
+                          headers=bearer())
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["turns"][0]["prompt"] == "Reply with exactly: ok"
+    assert store.get("kimi", sid)["seen_at"] == NOW
+    # and it is history now, not unread
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    states = {s["id"]: s["state"]
+              for s in json.loads(data)["sessions"]}
+    assert states[sid] == "history"
+
+
+def test_full_404(server):
+    port, _ = server
+    status, _, _ = req(port, "GET", "/api/sessions/kimi/nope",
+                       headers=bearer())
+    assert status == 404
+
+
+def test_seen_endpoint(server):
+    port, store = server
+    sid = "dddd4444-0000-4000-8000-000000000004"
+    status, _, data = req(port, "POST", f"/api/sessions/codex/{sid}/seen",
+                          headers=bearer(), body={})
+    assert status == 200
+    assert json.loads(data)["ok"] is True
+    assert store.get("codex", sid)["seen_at"] == NOW
+
+
+def test_collapse_and_pin(server):
+    port, store = server
+    sid = "aaaa1111-0000-4000-8000-000000000001"
+    req(port, "POST", f"/api/sessions/claude/{sid}/collapse",
+        headers=bearer(), body={"value": True})
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    entry = {s["id"]: s for s in json.loads(data)["sessions"]}[sid]
+    assert entry["state"] == "history"
+    assert entry["collapsed"] is True
+    # pin back to canvas: clears collapsed, sets pinned
+    req(port, "POST", f"/api/sessions/claude/{sid}/pin",
+        headers=bearer(), body={"value": True})
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    entry = {s["id"]: s for s in json.loads(data)["sessions"]}[sid]
+    assert entry["pinned"] is True
+    assert entry["collapsed"] is False
+    assert entry["state"] == "waiting"
+
+
+def test_state_file_persisted(tmp_path):
+    path = str(tmp_path / "state.json")
+    store = StateStore(path)
+    store.mark_seen("claude", "x", 123)
+    store.set_collapsed("claude", "x", True)
+    store2 = StateStore(path)
+    meta = store2.get("claude", "x")
+    assert meta["seen_at"] == 123
+    assert meta["collapsed"] is True

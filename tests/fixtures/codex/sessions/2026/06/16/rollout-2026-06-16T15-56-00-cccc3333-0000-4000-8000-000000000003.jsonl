@@ -1,0 +1,9 @@
+{"timestamp":"2026-06-16T15:56:00.000Z","type":"session_meta","payload":{"id":"cccc3333-0000-4000-8000-000000000003","cwd":"/home/demo/codex-proj","cli_version":"0.40.0","originator":"cli"}}
+{"timestamp":"2026-06-16T15:56:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Clean up the build directory and rebuild"}]}}
+{"timestamp":"2026-06-16T15:56:02.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\": [\"ls\", \"build/\"]}","call_id":"call_1"}}
+{"timestamp":"2026-06-16T15:56:03.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"app.o\nutil.o\n"}}
+{"timestamp":"2026-06-16T15:56:05.000Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Build dir exists; will remove and rebuild."}]}}
+{"timestamp":"2026-06-16T15:56:06.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The build directory has two stale objects. I'll remove it and rebuild."}]}}
+{"timestamp":"2026-06-16T15:57:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Go ahead"}]}}
+{"timestamp":"2026-06-16T15:57:02.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\": [\"rm\", \"-rf\", \"build/\"]}","call_id":"call_2"}}
+{"timestamp":"2026-06-16T15:57:03.000Z","type":"event_msg","payload":{"type":"exec_approval_request","call_id":"call_2","command":["rm","-rf","build/"]}}
