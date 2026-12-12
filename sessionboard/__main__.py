@@ -20,6 +20,7 @@ import time
 from .liveness import Liveness
 from .server import Dashboard, build_server, load_or_create_token
 from .store import StateStore
+from .summarizer import Summarizer
 
 DEFAULT_PORT = 8765
 
@@ -89,6 +90,21 @@ def main(argv=None):
                                                 "24")),
                    help="dead sessions older than this go to history "
                         "instead of done_unread (default 24)")
+    p.add_argument("--summary-model", default="deepseek-flash",
+                   help="model for AI progress summaries "
+                        "(default deepseek-flash)")
+    p.add_argument("--summary-base-url", default="https://api.deepseek.com",
+                   help="OpenAI-compatible base URL for summaries")
+    p.add_argument("--summary-key-file", default=None,
+                   help="file containing the API key (alternative to "
+                        "DEEPSEEK_API_KEY)")
+    p.add_argument("--no-summary", action="store_true",
+                   help="disable AI progress summaries entirely")
+    p.add_argument("--summary-concurrency", type=int, default=2,
+                   help="max concurrent summary API calls (default 2)")
+    p.add_argument("--summary-min-interval", type=float, default=60.0,
+                   help="min seconds between summary calls per session "
+                        "(default 60)")
     args = p.parse_args(argv)
 
     if args.demo:
@@ -108,12 +124,33 @@ def main(argv=None):
     store = StateStore(args.state_file)
     liveness = None if args.no_ps else Liveness()
 
+    # AI progress summaries: opt-in by key presence; never print the key.
+    summary_key = None
+    if not args.no_summary:
+        summary_key = os.environ.get("DEEPSEEK_API_KEY") or None
+        if not summary_key and args.summary_key_file:
+            try:
+                with open(os.path.expanduser(args.summary_key_file),
+                          encoding="utf-8") as f:
+                    summary_key = f.read().strip() or None
+            except OSError:
+                print("warning: cannot read --summary-key-file "
+                      f"{args.summary_key_file}; summaries disabled",
+                      file=sys.stderr, flush=True)
+    cache_path = os.path.join(os.path.dirname(store.path), "summaries.json")
+    summarizer = Summarizer(
+        api_key=summary_key, model=args.summary_model,
+        base_url=args.summary_base_url, cache_path=cache_path,
+        concurrency=args.summary_concurrency,
+        min_interval_s=args.summary_min_interval)
+
     now_fn = None
     if args.now is not None:
         fixed = args.now
         now_fn = lambda: fixed
     dashboard = Dashboard(roots, store, liveness=liveness, now_fn=now_fn,
-                          unread_hours=args.unread_hours)
+                          unread_hours=args.unread_hours,
+                          summarizer=summarizer)
 
     if args.demo and args.now is None:
         # Demo mode: pretend "now" is just after the latest fixture event,
@@ -139,6 +176,12 @@ def main(argv=None):
     suffix = "" if token is None else f"?token={token}"
     print(f"sessionboard listening (liveness: {dashboard.liveness_mode})",
           flush=True)
+    if summarizer.enabled:
+        print(f"  AI summaries: enabled (model {summarizer.model}, "
+              f"max {args.summary_concurrency} concurrent)", flush=True)
+    else:
+        print("  AI summaries: disabled (no DEEPSEEK_API_KEY / --no-summary)",
+              flush=True)
     print(f"  local:   http://127.0.0.1:{args.port}/{suffix}", flush=True)
     if args.host == "0.0.0.0":
         for ip in primary_ips():

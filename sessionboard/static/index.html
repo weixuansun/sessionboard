@@ -135,9 +135,21 @@ body.sb-collapsed #sidebar{display:none}
 .card-proj{font-weight:650;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
 .pin-marker{font-size:11px;color:var(--gold)}
 .card-prompt{
-  color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;
+  color:var(--muted);font-size:12.5px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  word-break:break-word;
+}
+.ai-mark{
+  font-size:10px;font-weight:700;color:var(--accent);background:#16202f;
+  border:1px solid #2b3a55;border-radius:4px;padding:0 5px;margin-right:6px;
   white-space:nowrap;
 }
+.ai-meta{display:flex;gap:10px;align-items:center;margin-top:-4px;min-height:14px}
+.ai-age{font-size:10.5px;color:var(--faint)}
+.ai-flag{font-size:10.5px;color:var(--muted)}
+.ai-flag.err{color:#f0a8ad}
+.expand-btn{font-size:11px;color:var(--accent);margin-left:8px;padding:0}
+.expand-btn:hover{text-decoration:underline}
 .card-mid{display:flex;align-items:center;gap:8px}
 .pill{
   font-size:11px;font-weight:600;padding:2px 10px;border-radius:20px;white-space:nowrap;
@@ -373,6 +385,19 @@ function shortId(id){
   return String(id || '').replace(/^session_/, '').slice(0, 8) || '—';
 }
 
+function relCn(ts){
+  if (!ts) return '';
+  let d = nowMs() - ts;
+  if (d < 0) d = 0;
+  const s = Math.floor(d / 1000);
+  if (s < 60) return s + '秒前';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + '分钟前';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + '小时前';
+  return Math.floor(h / 24) + '天前';
+}
+
 function fmtDay(ts){
   if (!ts) return 'unknown date';
   return new Date(ts).toLocaleDateString(undefined, {year:'numeric', month:'short', day:'numeric'});
@@ -421,8 +446,34 @@ let lastPollAt = 0;             // local ms of last successful board poll
 let route = {view: 'board'};
 let workflow = null;            // last detail payload
 let expandedFolds = new Set();  // fold keys that are expanded
+let expandedPrompts = new Set();// prompt keys shown in full
 let seenSentFor = null;
 let searchText = '';
+
+function aiEnabled(){ return !!(board && board.summary && board.summary.enabled); }
+
+// Long prompt (first prompt / user turn): truncated at ~160 chars with a
+// title tooltip and an 展开/收起 toggle; key persists the toggle state.
+function promptBlock(text, key){
+  const full = (text == null || text === '') ? '—' : String(text);
+  const wrap = el('span', null);
+  const long = full.length > 160;
+  const expanded = expandedPrompts.has(key);
+  wrap.appendChild(document.createTextNode(
+    long && !expanded ? trunc(full, 160) : full));
+  if (long){
+    wrap.title = full;
+    const btn = el('button', 'expand-btn', expanded ? '收起' : '展开');
+    btn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (expandedPrompts.has(key)) expandedPrompts.delete(key);
+      else expandedPrompts.add(key);
+      renderDetail();
+    });
+    wrap.appendChild(btn);
+  }
+  return wrap;
+}
 
 /* ================= network ================= */
 
@@ -555,7 +606,34 @@ function renderBoard(){
     if (s.pinned) top.appendChild(el('span', 'pin-marker', '📌 pinned'));
     card.appendChild(top);
 
-    card.appendChild(el('div', 'card-prompt', s.first_prompt || '—'));
+    // card cover: AI summary when available, else native first prompt
+    const ai = s.ai_summary || null;
+    if (ai && ai.text){
+      const cover = el('div', 'card-prompt');
+      cover.appendChild(el('span', 'ai-mark', 'AI 总结'));
+      cover.appendChild(document.createTextNode(trunc(ai.text, 160)));
+      cover.title = ai.text;
+      card.appendChild(cover);
+      const meta = el('div', 'ai-meta');
+      meta.appendChild(el('span', 'ai-age', relCn(ai.generated_at)));
+      if (ai.stale) meta.appendChild(el('span', 'ai-flag', '更新中…'));
+      card.appendChild(meta);
+    } else {
+      const cover = el('div', 'card-prompt', trunc(s.first_prompt || '—', 160));
+      cover.title = s.first_prompt || '';
+      card.appendChild(cover);
+      if (aiEnabled() && ai){
+        const meta = el('div', 'ai-meta');
+        if (ai.status === 'error'){
+          const f = el('span', 'ai-flag err', '总结失败');
+          f.title = ai.error || '';
+          meta.appendChild(f);
+        } else {
+          meta.appendChild(el('span', 'ai-flag', '总结生成中…'));
+        }
+        card.appendChild(meta);
+      }
+    }
 
     const mid = el('div', 'card-mid');
     mid.appendChild(statusPill(s.state));
@@ -785,6 +863,7 @@ function renderDetail(){
     return;
   }
   const d = workflow;
+  const sessionKey = (d.tool || route.tool) + '/' + (d.id || route.id);
 
   const turns = d.turns || [];
   const lastTurn = turns.length ? turns[turns.length - 1] : null;
@@ -806,7 +885,9 @@ function renderDetail(){
 
   const r1 = el('div', 'row');
   r1.appendChild(el('div', 'lbl', "What it's doing"));
-  r1.appendChild(el('div', 'val', d.first_prompt || '—'));
+  const v1 = el('div', 'val');
+  v1.appendChild(promptBlock(d.first_prompt, sessionKey + '|fp'));
+  r1.appendChild(v1);
   sum.appendChild(r1);
 
   const r2 = el('div', 'row');
@@ -836,14 +917,15 @@ function renderDetail(){
   if (!turns.length){
     rail.appendChild(el('div', 'detail-loading', 'No turns recorded yet.'));
   }
-  const sessionKey = (d.tool || route.tool) + '/' + (d.id || route.id);
   turns.forEach((t, ti) => {
     const turn = el('div', 'turn');
 
     const tn = el('div', 'turn-node');
     tn.appendChild(el('span', 'avatar', 'U'));
     const tb = el('div', null);
-    tb.appendChild(el('div', 'turn-prompt', (t && t.prompt) || '—'));
+    const tp = el('div', 'turn-prompt');
+    tp.appendChild(promptBlock(t && t.prompt, sessionKey + '|p' + ti));
+    tb.appendChild(tp);
     tn.appendChild(tb);
     turn.appendChild(tn);
     turn.appendChild(el('div', 'turn-ts',

@@ -30,9 +30,12 @@ from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 from . import classify as classify_mod
 from . import liveness as liveness_mod
+from . import summarizer as summarizer_mod
 from .parsers import claude, codex, kimi
 
 PARSERS = {"claude": claude, "codex": codex, "kimi": kimi}
+
+ACTIVE_STATES = ("running", "waiting", "idle", "done_unread")
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "static")
@@ -83,13 +86,15 @@ class Dashboard:
     """Scans session roots, caches summaries, applies liveness + state."""
 
     def __init__(self, roots: dict, store, liveness=None, now_fn=None,
-                 unread_hours=24.0):
+                 unread_hours=24.0, summarizer=None):
         self.roots = roots            # tool -> root dir
         self.store = store
         self.liveness = liveness      # Liveness or None (heuristic mode)
         self.now_fn = now_fn or (lambda: int(time.time() * 1000))
         self.unread_hours = float(unread_hours)
+        self.summarizer = summarizer  # Summarizer (possibly disabled)
         self._cache = {}              # path -> (mtime, size, Session)
+        self._full_cache = {}         # path -> (mtime, size, Session+turns)
         self._lock = threading.Lock()
 
     @property
@@ -137,6 +142,51 @@ class Dashboard:
                     sessions.append(s)
         return sessions
 
+    def _full(self, tool, path):
+        """parse_full with the same (path, mtime, size) cache as summaries,
+        so the poll path can count steps cheaply for active sessions."""
+        target = self._stat_target(tool, path)
+        try:
+            st = os.stat(target)
+        except OSError:
+            return None
+        with self._lock:
+            hit = self._full_cache.get(path)
+            if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+                return hit[2]
+        try:
+            session = PARSERS[tool].parse_full(path)
+        except Exception:
+            return None
+        with self._lock:
+            self._full_cache[path] = (st.st_mtime_ns, st.st_size, session)
+        return session
+
+    def _full_for_session(self, tool, session_id):
+        parser = PARSERS.get(tool)
+        if parser is None:
+            return None
+        for path in parser.discover(self.roots.get(tool, "")) or []:
+            s = self._summary(tool, path)
+            if s is not None and s.id == session_id:
+                return self._full(tool, path)
+        return None
+
+    def _ai_summary(self, s, state):
+        """Attach/refresh the AI summary for an active session.  Cheap:
+        enqueues (never blocks) and returns the cached view."""
+        sm = self.summarizer
+        if sm is None or not sm.enabled or state not in ACTIVE_STATES:
+            return None
+        full = self._full_for_session(s.tool, s.id)
+        if full is None:
+            return sm.view(s.tool, s.id)
+        step_key = summarizer_mod.step_key_for(s.tool, s.id, full.turns)
+        excerpt = summarizer_mod.build_excerpt(s.first_prompt, full.turns,
+                                               last_n=sm.last_n, state=state)
+        sm.consider(s.tool, s.id, step_key, excerpt)
+        return sm.view(s.tool, s.id, step_key)
+
     def _alive_map(self, sessions):
         """Set of (tool, id) with a live process, or None in heuristic
         mode / on scanner failure."""
@@ -173,9 +223,17 @@ class Dashboard:
         sessions = self._summaries()
         alive_map = self._alive_map(sessions)
         now = self.now_fn()
-        out = [self._decorate(s, alive_map, now) for s in sessions]
+        out = []
+        for s in sessions:
+            d = self._decorate(s, alive_map, now)
+            d["ai_summary"] = self._ai_summary(s, d["state"])
+            out.append(d)
+        sm = self.summarizer
         return {"liveness": self.liveness_mode, "now": now,
-                "unread_hours": self.unread_hours, "sessions": out}
+                "unread_hours": self.unread_hours,
+                "summary": {"enabled": bool(sm and sm.enabled),
+                            "model": sm.model if sm and sm.enabled else None},
+                "sessions": out}
 
     def full(self, tool, session_id):
         """Full workflow for one session (state included), or None."""
@@ -187,8 +245,10 @@ class Dashboard:
             if s is None or s.id != session_id:
                 continue
             try:
-                full = parser.parse_full(path)
+                full = self._full(tool, path)
             except Exception:
+                return None
+            if full is None:
                 return None
             # Classify like scan() does, so the detail view can show the
             # same state pill.  Matching by cwd needs all sessions, not
@@ -197,6 +257,7 @@ class Dashboard:
             d = self._decorate(full, alive_map, self.now_fn())
             d["turns"] = [t.to_dict() for t in full.turns]
             d["liveness"] = self.liveness_mode
+            d["ai_summary"] = self._ai_summary(full, d["state"])
             return d
         return None
 

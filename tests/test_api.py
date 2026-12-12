@@ -10,6 +10,7 @@ from conftest import CLAUDE_ROOT, CODEX_ROOT, KIMI_ROOT, BASE_MS
 
 from sessionboard.server import Dashboard, build_server, load_or_create_token
 from sessionboard.store import StateStore
+from sessionboard.summarizer import Summarizer
 
 TOKEN = "test-token-123"
 
@@ -272,3 +273,100 @@ def test_state_file_persisted(tmp_path):
     meta = store2.get("claude", "x")
     assert meta["seen_at"] == 123
     assert meta["collapsed"] is True
+
+
+# ------------------------------------------------------- AI summary layer
+
+FAKE_SUMMARY = "正在添加解析器测试，12 个测试已通过。"
+
+
+@pytest.fixture()
+def ai_server(tmp_path):
+    store = StateStore(str(tmp_path / "state.json"))
+    calls = []
+
+    def transport(api_key, model, base_url, messages, timeout):
+        calls.append(messages)
+        return FAKE_SUMMARY
+
+    sm = Summarizer(api_key="sk-apitest",
+                    cache_path=str(tmp_path / "summaries.json"),
+                    min_interval_s=0, transport=transport)
+    dash = Dashboard(
+        {"claude": CLAUDE_ROOT, "codex": CODEX_ROOT, "kimi": KIMI_ROOT},
+        store, liveness=None, now_fn=lambda: NOW, summarizer=sm)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd.server_address[1], sm, calls
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_summary_top_level_and_session_fields(ai_server):
+    port, sm, _ = ai_server
+    status, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["summary"] == {"enabled": True, "model": "deepseek-flash"}
+    for s in payload["sessions"]:
+        assert "ai_summary" in s
+    assert sm.flush()
+    # second poll: the active sessions now have generated text
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    by_id = {s["id"]: s for s in json.loads(data)["sessions"]}
+    live = by_id["session_k2222222-0000-4000-8000-000000000022"]["ai_summary"]
+    assert live["text"] == FAKE_SUMMARY
+    assert live["status"] == "ok"
+    assert live["stale"] is False
+    assert live["generated_at"] > 0
+
+
+def test_summary_disabled_by_default(server):
+    port, _ = server
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    payload = json.loads(data)
+    assert payload["summary"] == {"enabled": False, "model": None}
+    for s in payload["sessions"]:
+        assert s["ai_summary"] is None
+
+
+def test_history_sessions_are_not_summarised(ai_server):
+    port, sm, calls = ai_server
+    # collapse one active session to history, then poll
+    req(port, "POST",
+        "/api/sessions/claude/bbbb2222-0000-4000-8000-000000000002/collapse",
+        headers=bearer(), body={"value": True})
+    req(port, "GET", "/api/sessions", headers=bearer())
+    assert sm.flush()
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    by_id = {s["id"]: s for s in json.loads(data)["sessions"]}
+    hist = by_id["bbbb2222-0000-4000-8000-000000000002"]
+    assert hist["state"] == "history"
+    assert hist["ai_summary"] is None
+    # and the model was never asked about its prompt
+    for messages in calls:
+        user_text = messages[1]["content"]
+        assert "Refactor the CLI" not in user_text
+
+
+def test_full_endpoint_includes_ai_summary(ai_server):
+    port, sm, _ = ai_server
+    sid = "session_k2222222-0000-4000-8000-000000000022"
+    req(port, "GET", "/api/sessions", headers=bearer())  # enqueue via poll
+    assert sm.flush()
+    status, _, data = req(port, "GET", f"/api/sessions/kimi/{sid}",
+                          headers=bearer())
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["ai_summary"]["text"] == FAKE_SUMMARY
+    assert payload["ai_summary"]["status"] == "ok"
+
+
+def test_summary_input_is_bounded(ai_server):
+    port, sm, calls = ai_server
+    req(port, "GET", "/api/sessions", headers=bearer())
+    assert sm.flush()
+    assert calls
+    for messages in calls:
+        assert messages[0]["role"] == "system"
+        assert len(messages[1]["content"]) <= 4000

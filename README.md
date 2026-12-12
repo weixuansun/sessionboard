@@ -38,6 +38,54 @@ Other flags: `--port 8765`, `--state-file ~/.sessionboard/state.json`,
 `--no-auth` (see below), `--now <ms>` (override "now", useful for demos),
 `--unread-hours 24` (see States below).
 
+## AI progress summaries (optional, opt-in)
+
+Each active card can show a short AI-generated Chinese progress summary
+(1–2 sentences: goal + current progress / what it is waiting on). It is
+**opt-in**: without a key nothing is started — no worker threads, no
+network traffic, cards show the native first-prompt text.
+
+Enable by providing a key (never printed, logged, cached, or sent
+anywhere except the configured API):
+
+```sh
+export DEEPSEEK_API_KEY=...          # or: --summary-key-file FILE
+python3 -m sessionboard
+```
+
+| Flag / env | Default | Meaning |
+|------------|---------|---------|
+| `DEEPSEEK_API_KEY` | — | API key (opt-in switch) |
+| `--summary-key-file FILE` | — | read the key from a file instead |
+| `--no-summary` | off | disable the layer entirely |
+| `--summary-model` | `deepseek-flash` | model id |
+| `--summary-base-url` | `https://api.deepseek.com` | OpenAI-compatible endpoint |
+| `--summary-concurrency` | `2` | max concurrent API calls |
+| `--summary-min-interval` | `60` | min seconds between calls per session |
+
+How it works: generation happens in background worker threads (never in
+the request path). A session is re-summarised only when it has new steps
+(cache key = tool:session_id:step_count), debounced per session with
+exponential backoff after errors. Results are cached in
+`~/.sessionboard/summaries.json` (next to the state file); a restart with
+an unchanged step count makes no API call. Only active canvas sessions
+(running / waiting / idle / done_unread) are summarised — history is not.
+
+**Privacy note:** when enabled, a bounded excerpt of each active session
+(first prompt + the last ~12 step labels, capped at ~4000 chars) is sent
+to the configured API (`api.deepseek.com` by default). When disabled (no
+key or `--no-summary`), nothing is ever sent. The card shows an
+"AI 总结" marker with the summary's age; stale summaries show "更新中…",
+pending ones "总结生成中…", failures "总结失败" (hover for the error).
+On API errors the last good text is kept and surfaced with
+`status: "error"` in the API.
+
+API additions: top-level `"summary": {"enabled", "model"}` in
+`/api/sessions`, and per-session
+`"ai_summary": null | {"text", "generated_at", "stale", "status", "error"}`
+in both the list and the single-session endpoint.
+
+
 ## States
 
 | State        | Meaning |
