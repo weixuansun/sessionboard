@@ -181,6 +181,7 @@ body.sb-collapsed #sidebar{display:none}
 .back-btn:hover{color:var(--text);border-color:var(--border2)}
 .detail-title{font-size:15px;font-weight:650;display:flex;align-items:center;gap:10px;min-width:0}
 .detail-title .proj{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.detail-title .sid{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--faint)}
 .summary{
   background:var(--panel);border:1px solid var(--border);border-radius:10px;
   margin-bottom:22px;overflow:hidden;
@@ -361,6 +362,15 @@ function fmtClock(ts){
   const d = new Date(ts);
   const p = n => String(n).padStart(2, '0');
   return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+function trunc(s, n){
+  s = (s == null ? '' : String(s)).replace(/\s+/g, ' ').trim();
+  return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s;
+}
+
+function shortId(id){
+  return String(id || '').replace(/^session_/, '').slice(0, 8) || '—';
 }
 
 function fmtDay(ts){
@@ -776,6 +786,9 @@ function renderDetail(){
   }
   const d = workflow;
 
+  const turns = d.turns || [];
+  const lastTurn = turns.length ? turns[turns.length - 1] : null;
+
   const head = el('div', 'detail-head');
   const back = el('button', 'back-btn', '← Board');
   back.addEventListener('click', () => { location.hash = ''; });
@@ -783,6 +796,8 @@ function renderDetail(){
   const title = el('div', 'detail-title');
   title.appendChild(toolBadge(d.tool));
   title.appendChild(el('span', 'proj', d.project || d.cwd || '(unknown project)'));
+  title.appendChild(statusPill(d.state));
+  title.appendChild(el('span', 'sid', shortId(d.id)));
   head.appendChild(title);
   root.appendChild(head);
 
@@ -797,13 +812,17 @@ function renderDetail(){
   const r2 = el('div', 'row');
   r2.appendChild(el('div', 'lbl', 'Where it is'));
   const v2 = el('div', 'val muted');
-  v2.appendChild(document.createTextNode(d.last_action || '—'));
+  let where = d.last_action || '—';
+  if (d.state === 'waiting'){
+    // Parked on the user: show what it said (or what it asked) last.
+    const said = (lastTurn && lastTurn.conclusion) || d.last_action || '';
+    where = 'Waiting for you: ' + trunc(said, 140);
+  }
+  v2.appendChild(document.createTextNode(where));
   v2.appendChild(statusPill(d.state));
   r2.appendChild(v2);
   sum.appendChild(r2);
 
-  const turns = d.turns || [];
-  const lastTurn = turns.length ? turns[turns.length - 1] : null;
   const r3 = el('div', 'row');
   r3.appendChild(el('div', 'lbl', 'Latest conclusion'));
   r3.appendChild(el('div', 'val' + (lastTurn && lastTurn.conclusion ? '' : ' muted'),

@@ -14,10 +14,15 @@ waiting     : process alive AND last event is an assistant turn end or a
               user).
 idle        : process alive, last event was mid-work (tool call/result,
               prompt) and nothing written for > IDLE_AFTER.
-done_unread : process not alive (or dead by heuristic) and updated_at is
-              newer than the stored seen_at (never seen counts as unread).
+done_unread : process not alive (or dead by heuristic), updated_at is
+              newer than the stored seen_at (never seen counts as unread)
+              AND the update is recent -- within the unread window
+              (--unread-hours, default 24 h).  Older never-seen dead
+              sessions go straight to history so a big old backlog does
+              not flood the canvas.
 history     : process not alive and seen_at >= updated_at; also any session
-              the user collapsed manually.
+              the user collapsed manually, and dead sessions older than
+              the unread window that were never seen.
 
 Liveness unknown (--no-ps, or no /proc, no ps): fall back to mtime
 heuristics -- written < RUNNING_WINDOW => running; else if updated within
@@ -35,6 +40,7 @@ from __future__ import annotations
 RUNNING_WINDOW_MS = 30_000            # 30 s
 IDLE_AFTER_MS = 15 * 60_000           # 15 min
 HEURISTIC_ALIVE_WINDOW_MS = 2 * 3600_000  # 2 h
+DEFAULT_UNREAD_WINDOW_MS = 24 * 3600_000  # 24 h (--unread-hours)
 
 RUNNING = "running"
 WAITING = "waiting"
@@ -45,13 +51,18 @@ HISTORY = "history"
 ENDISH_KINDS = ("assistant_turn_end", "permission_request")
 
 
-def classify(session, alive, seen_at, now):
+def classify(session, alive, seen_at, now,
+             unread_window_ms=DEFAULT_UNREAD_WINDOW_MS):
     """Return the state string for a session.
 
-    session  : object/dict with updated_at, last_event_kind and collapsed
-    alive    : True/False from process liveness, or None when unknown
-    seen_at  : ms epoch of last "seen" mark, or None
-    now      : ms epoch
+    session         : object/dict with updated_at, last_event_kind and
+                      collapsed
+    alive           : True/False from process liveness, or None when unknown
+    seen_at         : ms epoch of last "seen" mark, or None
+    now             : ms epoch
+    unread_window_ms: a dead session is only done_unread when its last
+                      update is within this window; older never-seen dead
+                      sessions are history (backlog flood protection).
     """
     get = (lambda k, d=None: session.get(k, d)) if isinstance(session, dict) \
         else (lambda k, d=None: getattr(session, k, d))
@@ -66,7 +77,8 @@ def classify(session, alive, seen_at, now):
     endish = kind in ENDISH_KINDS
 
     def dead_state():
-        if seen_at is None or updated > seen_at:
+        if (seen_at is None or updated > seen_at) and \
+                age <= unread_window_ms:
             return DONE_UNREAD
         return HISTORY
 

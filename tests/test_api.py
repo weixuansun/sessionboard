@@ -155,6 +155,62 @@ def test_states_across_fixtures(server):
         "done_unread"
 
 
+def test_unread_hours_exposed_and_enforced(tmp_path):
+    # the old fixture session is 3 h stale; a 1 h unread window must
+    # push it straight to history instead of done_unread
+    store = StateStore(str(tmp_path / "state.json"))
+    dash = Dashboard({"claude": CLAUDE_ROOT, "codex": CODEX_ROOT,
+                      "kimi": KIMI_ROOT},
+                     store, liveness=None, now_fn=lambda: NOW,
+                     unread_hours=1)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+        payload = json.loads(data)
+        assert payload["unread_hours"] == 1
+        states = {s["id"]: s["state"] for s in payload["sessions"]}
+        assert states["session_k1111111-0000-4000-8000-000000000011"] == \
+            "history"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_default_unread_hours_reported(server):
+    port, _ = server
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    assert json.loads(data)["unread_hours"] == 24.0
+
+
+def test_detail_includes_state_alive_liveness(server):
+    port, _ = server
+    sid = "session_k1111111-0000-4000-8000-000000000011"
+    status, _, data = req(port, "GET", f"/api/sessions/kimi/{sid}",
+                          headers=bearer())
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["state"] == "done_unread"
+    assert payload["alive"] is None          # heuristic mode: unknown
+    assert payload["liveness"] == "heuristic"
+    sid2 = "aaaa1111-0000-4000-8000-000000000001"
+    _, _, data = req(port, "GET", f"/api/sessions/claude/{sid2}",
+                     headers=bearer())
+    assert json.loads(data)["state"] == "waiting"
+
+
+def test_redirect_preserves_path_and_query(server):
+    port, _ = server
+    status, headers, _ = req(
+        port, "GET", "/api/sessions?token=" + TOKEN + "&foo=bar&foo=baz")
+    assert status == 302
+    assert headers["Location"] == "/api/sessions?foo=bar&foo=baz"
+    status, headers, _ = req(port, "GET", "/?x=1&token=" + TOKEN)
+    assert status == 302
+    assert headers["Location"] == "/?x=1"
+
+
 def test_full_workflow_marks_seen(server):
     port, store = server
     sid = "session_k1111111-0000-4000-8000-000000000011"

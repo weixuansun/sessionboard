@@ -35,7 +35,8 @@ Missing directories are tolerated. Parsed summaries are cached by
 
 Other flags: `--port 8765`, `--state-file ~/.sessionboard/state.json`,
 `--token-file ~/.sessionboard/token`, `--no-ps` (disable process liveness),
-`--no-auth` (see below), `--now <ms>` (override "now", useful for demos).
+`--no-auth` (see below), `--now <ms>` (override "now", useful for demos),
+`--unread-hours 24` (see States below).
 
 ## States
 
@@ -44,13 +45,19 @@ Other flags: `--port 8765`, `--state-file ~/.sessionboard/state.json`,
 | `running`    | log written within the last 30 s (process alive, or liveness unknown) |
 | `waiting`    | process alive, last event is an assistant turn end or a permission/approval request — the agent is parked on you |
 | `idle`       | process alive, last event was mid-work (tool call/result) but nothing written for > 15 min |
-| `done_unread`| process gone and the session has new activity you haven't opened yet |
-| `history`    | process gone and everything seen; also anything you collapse manually |
+| `done_unread`| process gone, the session has new activity you haven't opened yet, and the last update is within the unread window (default 24 h) |
+| `history`    | process gone and everything seen; anything you collapse manually; and never-seen dead sessions older than the unread window |
 
 Thresholds are constants in `sessionboard/classify.py`. Waiting takes
 priority over idle while it is the latest event. A dead session flips from
 `done_unread` to `history` when you open its workflow (or POST `/seen`).
 "Pin back to canvas" shows a history session on the main canvas again.
+
+The **unread window** keeps an old backlog from flooding the canvas: a
+dead session only counts as unread when its last update is newer than
+`--unread-hours` (env `SESSIONBOARD_UNREAD_HOURS`, default `24`). Older
+never-seen sessions go straight to `history`. The active window is
+reported as `unread_hours` in `/api/sessions`.
 
 **Liveness** (`liveness` field in `/api/sessions`): with `ps` mode, live
 agent processes are found by scanning `/proc` on Linux (falling back to
@@ -107,9 +114,10 @@ non-loopback IP and hostname, plus an SSH-tunnel hint.
 
 ## API
 
-- `GET /api/sessions` — `{liveness, now, sessions:[summary + state]}`
+- `GET /api/sessions` — `{liveness, now, unread_hours, sessions:[summary + state + alive]}`
 - `GET /api/sessions/<tool>/<id>` — full workflow (turns, steps,
-  subagents, conclusions); also marks the session seen
+  subagents, conclusions) plus `state`, `alive` and `liveness`;
+  also marks the session seen
 - `POST /api/sessions/<tool>/<id>/seen` — mark seen
 - `POST /api/sessions/<tool>/<id>/collapse` — collapse to history
 - `POST /api/sessions/<tool>/<id>/pin` — pin back to canvas

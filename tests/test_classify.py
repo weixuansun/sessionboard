@@ -71,6 +71,38 @@ def test_history_seen_equal_update():
                     seen_at=NOW - 3600_000, now=NOW) == "history"
 
 
+# ---- unread window (backlog flood protection) ----------------------------
+
+def test_old_never_seen_dead_is_history():
+    # 54-day-old backlog session, never seen: NOT done_unread
+    assert classify(sess(NOW - 54 * 24 * 3600_000), alive=False,
+                    seen_at=None, now=NOW) == "history"
+
+
+def test_recent_unseen_dead_within_window_is_unread():
+    assert classify(sess(NOW - 2 * 3600_000), alive=False,
+                    seen_at=None, now=NOW) == "done_unread"
+
+
+def test_unread_window_boundary():
+    assert classify(sess(NOW - 24 * 3600_000), alive=False,
+                    seen_at=None, now=NOW) == "done_unread"
+    assert classify(sess(NOW - 24 * 3600_000 - 1), alive=False,
+                    seen_at=None, now=NOW) == "history"
+
+
+def test_unread_window_configurable():
+    assert classify(sess(NOW - 2 * 3600_000), alive=False, seen_at=None,
+                    now=NOW, unread_window_ms=3600_000) == "history"
+    # window does not resurrect already-seen sessions
+    assert classify(sess(NOW - 3600_000), alive=False,
+                    seen_at=NOW - 1000, now=NOW,
+                    unread_window_ms=10 * 3600_000) == "history"
+    # heuristic dead path honours the window too
+    assert classify(sess(NOW - 3 * 3600_000), alive=None, seen_at=None,
+                    now=NOW, unread_window_ms=3600_000) == "history"
+
+
 def test_collapsed_always_history():
     assert classify(sess(NOW - 1000, collapsed=True),
                     alive=True, seen_at=None, now=NOW) == "history"

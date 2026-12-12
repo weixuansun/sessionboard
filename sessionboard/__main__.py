@@ -84,6 +84,11 @@ def main(argv=None):
                    help="serve the bundled fixture sessions (tests/fixtures)")
     p.add_argument("--now", type=int, default=None,
                    help="override 'now' (ms epoch) for state classification")
+    p.add_argument("--unread-hours", type=float,
+                   default=float(os.environ.get("SESSIONBOARD_UNREAD_HOURS",
+                                                "24")),
+                   help="dead sessions older than this go to history "
+                        "instead of done_unread (default 24)")
     args = p.parse_args(argv)
 
     if args.demo:
@@ -107,7 +112,8 @@ def main(argv=None):
     if args.now is not None:
         fixed = args.now
         now_fn = lambda: fixed
-    dashboard = Dashboard(roots, store, liveness=liveness, now_fn=now_fn)
+    dashboard = Dashboard(roots, store, liveness=liveness, now_fn=now_fn,
+                          unread_hours=args.unread_hours)
 
     if args.demo and args.now is None:
         # Demo mode: pretend "now" is just after the latest fixture event,

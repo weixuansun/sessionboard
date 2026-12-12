@@ -82,11 +82,13 @@ def load_or_create_token(path: str) -> str:
 class Dashboard:
     """Scans session roots, caches summaries, applies liveness + state."""
 
-    def __init__(self, roots: dict, store, liveness=None, now_fn=None):
+    def __init__(self, roots: dict, store, liveness=None, now_fn=None,
+                 unread_hours=24.0):
         self.roots = roots            # tool -> root dir
         self.store = store
         self.liveness = liveness      # Liveness or None (heuristic mode)
         self.now_fn = now_fn or (lambda: int(time.time() * 1000))
+        self.unread_hours = float(unread_hours)
         self._cache = {}              # path -> (mtime, size, Session)
         self._lock = threading.Lock()
 
@@ -122,8 +124,8 @@ class Dashboard:
             self._cache[key] = (st.st_mtime_ns, st.st_size, session)
         return session
 
-    def scan(self):
-        """All sessions with state applied, plus liveness mode and now."""
+    def _summaries(self):
+        """All session summaries across all roots (cached)."""
         sessions = []
         for tool, root in self.roots.items():
             parser = PARSERS.get(tool)
@@ -133,38 +135,50 @@ class Dashboard:
                 s = self._summary(tool, path)
                 if s is not None:
                     sessions.append(s)
+        return sessions
 
-        alive_map = None
-        if self.liveness_mode == "ps":
-            try:
-                alive_map = self.liveness.alive_ids(sessions)
-            except Exception:
-                alive_map = None  # fall back to heuristics on failure
+    def _alive_map(self, sessions):
+        """Set of (tool, id) with a live process, or None in heuristic
+        mode / on scanner failure."""
+        if self.liveness_mode != "ps":
+            return None
+        try:
+            return self.liveness.alive_ids(sessions)
+        except Exception:
+            return None  # fall back to heuristics on failure
 
+    def _decorate(self, s, alive_map, now):
+        """Summary dict + store metadata + classified state."""
+        meta = self.store.get(s.tool, s.id)
+        seen_at = meta.get("seen_at")
+        collapsed = bool(meta.get("collapsed"))
+        pinned = bool(meta.get("pinned"))
+        if alive_map is None:
+            alive = None
+        else:
+            alive = (s.tool, s.id) in alive_map
+        state = classify_mod.classify(
+            {"updated_at": s.updated_at,
+             "last_event_kind": s.last_event_kind,
+             "collapsed": collapsed},
+            alive, seen_at, now,
+            unread_window_ms=int(self.unread_hours * 3600_000))
+        d = s.summary_dict()
+        d.update({"state": state, "alive": alive, "seen_at": seen_at,
+                  "collapsed": collapsed, "pinned": pinned})
+        return d
+
+    def scan(self):
+        """All sessions with state applied, plus liveness mode and now."""
+        sessions = self._summaries()
+        alive_map = self._alive_map(sessions)
         now = self.now_fn()
-        out = []
-        for s in sessions:
-            meta = self.store.get(s.tool, s.id)
-            seen_at = meta.get("seen_at")
-            collapsed = bool(meta.get("collapsed"))
-            pinned = bool(meta.get("pinned"))
-            if alive_map is None:
-                alive = None
-            else:
-                alive = (s.tool, s.id) in alive_map
-            state = classify_mod.classify(
-                {"updated_at": s.updated_at,
-                 "last_event_kind": s.last_event_kind,
-                 "collapsed": collapsed},
-                alive, seen_at, now)
-            d = s.summary_dict()
-            d.update({"state": state, "seen_at": seen_at,
-                      "collapsed": collapsed, "pinned": pinned})
-            out.append(d)
-        return {"liveness": self.liveness_mode, "now": now, "sessions": out}
+        out = [self._decorate(s, alive_map, now) for s in sessions]
+        return {"liveness": self.liveness_mode, "now": now,
+                "unread_hours": self.unread_hours, "sessions": out}
 
     def full(self, tool, session_id):
-        """Full workflow for one session, or None."""
+        """Full workflow for one session (state included), or None."""
         parser = PARSERS.get(tool)
         if parser is None:
             return None
@@ -176,11 +190,13 @@ class Dashboard:
                 full = parser.parse_full(path)
             except Exception:
                 return None
-            d = full.full_dict()
-            meta = self.store.get(tool, session_id)
-            d.update({"seen_at": meta.get("seen_at"),
-                      "collapsed": bool(meta.get("collapsed")),
-                      "pinned": bool(meta.get("pinned"))})
+            # Classify like scan() does, so the detail view can show the
+            # same state pill.  Matching by cwd needs all sessions, not
+            # just this one.
+            alive_map = self._alive_map(self._summaries())
+            d = self._decorate(full, alive_map, self.now_fn())
+            d["turns"] = [t.to_dict() for t in full.turns]
+            d["liveness"] = self.liveness_mode
             return d
         return None
 
