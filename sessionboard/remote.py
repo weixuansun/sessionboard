@@ -269,6 +269,7 @@ class RemoteHost:
         self.connected_at = None
         self.session_count = 0
         self.cached_sessions = []
+        self.cached_projects = []
         self._token = None              # memory only
         self._remote_port = None
         self._local_port = None
@@ -475,6 +476,7 @@ class RemoteHost:
             self.phase = None
             self.session_count = 0
             self.cached_sessions = []
+            self.cached_projects = []
 
     def reconnect(self):
         self._stop.set()
@@ -528,6 +530,7 @@ class RemoteHost:
                 if status == 200 and isinstance(payload, dict):
                     with self._lock:
                         self.cached_sessions = payload.get("sessions") or []
+                        self.cached_projects = payload.get("projects") or []
                         self.session_count = len(self.cached_sessions)
                     fails = 0
                 else:
@@ -544,6 +547,7 @@ class RemoteHost:
                     self.state = "error"
                     self.error = "隧道断开或远端无响应"
                     self.cached_sessions = []
+                    self.cached_projects = []
                     self.session_count = 0
 
     # ---------------------------------------------------------------- proxy
@@ -646,6 +650,22 @@ class Hub:
                 continue
             for s in r.cached_sessions:
                 d = dict(s)
+                d["host"] = entry["name"]
+                out.append(d)
+        return out
+
+    def merged_projects(self):
+        """Each connected host's own project list, tagged with host."""
+        out = []
+        for entry in self.store.list():
+            r = self.get(entry["name"])
+            if r is None or r.state != "connected":
+                continue
+            for pr in getattr(r, "cached_projects", None) or []:
+                if not isinstance(pr, dict) or \
+                        pr.get("host", "local") != "local":
+                    continue
+                d = dict(pr)
                 d["host"] = entry["name"]
                 out.append(d)
         return out

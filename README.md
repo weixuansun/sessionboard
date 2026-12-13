@@ -46,7 +46,9 @@ python3 -m sessionboard --demo               # bundled fixture sessions
 On first start an access token is generated and the ready-to-open URL is
 printed, e.g. `http://127.0.0.1:8765/?token=...`. Opening that URL sets an
 HttpOnly cookie and redirects to the clean URL; keep the tokenized URL for
-other browsers.
+other browsers. A `?token=` in the URL always wins over
+an existing cookie. Browsers share cookies across ports, so a stale cookie
+from another sessionboard on the same host can't lock you out.
 
 ## Session sources
 
@@ -62,7 +64,7 @@ Missing directories are tolerated. Parsed summaries are cached by
 Other flags: `--port 8765`, `--state-file ~/.sessionboard/state.json`,
 `--token-file ~/.sessionboard/token`, `--no-ps` (disable process liveness),
 `--no-auth` (see below), `--now <ms>` (override "now", useful for demos),
-`--unread-hours 24` (see States below).
+`--unread-hours 24` (see States below), `--no-launch` (disable creating sessions from the UI; see Projects).
 
 ## AI progress summaries (optional, opt-in)
 
@@ -105,6 +107,108 @@ key or `--no-summary`), nothing is ever sent. The card shows an
 pending ones "总结生成中…", failures "总结失败" (hover for the error).
 On API errors the last good text is kept and surfaced with
 `status: "error"` in the API.
+
+## Projects and new sessions
+
+**Projects = working directories.** The canvas is grouped by project. Each
+project section shows its active cards plus a **＋ 新建 Session** button. The
+left sidebar lists every project with its active-session count, and its
+history underneath grouped by day. In hub mode projects are per host, with a
+host chip on each project. A session's project is
+
+1. the deepest *saved* project that contains its cwd, else
+2. the enclosing git work tree (nearest parent with a `.git`; never your
+   home directory or `/`), else
+3. the cwd itself.
+
+Sessions without a cwd go to **其他/未归类**.
+
+**新建 Project** (top bar or sidebar): pick the host (本机 or a connected
+remote), enter an absolute path (`~` is expanded) and optionally a display
+name. Tick *目录不存在时创建* to `mkdir -p` it. Saved projects live in
+`<state dir>/projects.json` (`~/.sessionboard/projects.json` by default; on a
+remote host, in its own agent state dir). That way an empty project shows up
+before it has any session.
+
+The server validates paths: absolute only, no `..` segments, no NUL or
+newlines, not `/` itself, and must be a directory. It stores the realpath.
+Removing a project never deletes files.
+
+**新建 Session**: choose Claude Code, Codex or Kimi Code. An agent whose
+binary isn't found on that host is greyed out, with the reason. Binaries are
+looked up in `--{tool}-bin`, then `$PATH`, then `~/.kimi-code/bin`,
+`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and similar. You also
+set the full-access switch and an optional first prompt. The server starts
+the agent's interactive TUI in a new detached tmux session in the project
+directory:
+
+```sh
+tmux new-session -d -s sb-<tool>-<hex> -c <project dir> -x 200 -y 50 -- '<cmd>'
+claude [--dangerously-skip-permissions] [-- <first prompt>]
+codex  [--dangerously-bypass-approvals-and-sandbox] [-- <first prompt>]
+kimi   [--auto]
+```
+
+The command string is built with `shlex.join` from an argv list, so the path
+and prompt can't inject shell syntax. Claude and Codex take the first prompt
+as their documented positional `[PROMPT]` argument. Kimi's TUI has no
+initial-prompt argument, so sessionboard types the prompt through tmux (the
+same path as chat control) once the TUI's status bar is drawn. For Kimi,
+full access maps to `--auto` ("Never Ask" mode; see `kimi --help`). The
+headless resume channel still uses `kimi -p`, which always auto-approves.
+
+The UI then shows a **启动中…** page (`#/launch/<host>/<id>`) until the new
+session's log appears. It picks the session that
+
+- uses the same tool,
+- runs in the same directory,
+- started after the launch, and
+- isn't claimed by another launch,
+
+preferring the session whose live process runs inside the new tmux pane. It
+then opens that session's conversation view, where chat control works over
+the tmux channel. The page also shows the tmux name and the
+`tmux attach -t ...` command, so you can always open the terminal yourself.
+
+- **Start-up dialogs are never answered for you.** In a directory it hasn't
+  seen, an agent may ask whether to trust it (Kimi 2.10: *Trust this
+  project?*; Claude and Codex ask similar questions). sessionboard detects
+  the dialog, shows its text on the launch page and waits. **信任并继续**
+  sends Enter, which picks the highlighted first option. **退出** sends Esc.
+  The first prompt is typed only after that.
+- Time spent on a dialog doesn't count toward the 90 s discovery timeout.
+- Without a first prompt, some agents (Kimi, Claude) write no log until you
+  send the first message, so the page times out with an explanation. The
+  agent keeps running in tmux. Its session shows up as soon as it writes a
+  log.
+- If the tmux session ends before a log appears (for example, not logged in
+  or a bad config), the launch page says so.
+
+**Turning it off:**
+
+- `--no-launch` disables launching; projects still work.
+- `--no-send` (read-only) disables both project creation and launching.
+- `--demo` disables launching.
+
+**Hub mode:** creating projects and launching on a remote host go to that
+host's agent API over the existing tunnel, with its token, exactly like chat
+control. A hub started with `--no-launch` or `--no-send` refuses remote
+launches too. A host added as 只读 refuses them on its own side.
+
+**API:**
+
+- `GET /api/agents`
+- `POST /api/projects` `{path, create, name}`
+- `POST /api/projects/remove` `{path}`
+- `POST /api/launch` `{tool, path, full_access, prompt}`
+- `GET /api/launches/<id>`
+- `POST /api/launches/<id>/answer` `{choice: accept|reject}`
+
+Each also has a host-prefixed form: `/api/hosts/<host>/agents`,
+`.../projects`, `.../projects/remove`, `.../launch`, `.../launches/<id>` and
+`.../launches/<id>/answer`. `/api/sessions` gains a per-session
+`project_path` plus top-level `projects` and `launch_settings`. All of these
+endpoints need the token, and POSTs reject foreign origins.
 
 ## Chat control (optional, on by default)
 
@@ -433,11 +537,19 @@ board shows a variety of states (running / waiting / idle / unread).
 ```
 
 Layout: `sessionboard/{__main__,server,models,classify,liveness,store}.py`,
+`sessionboard/{control,remote,projects,launcher}.py` and friends,
 `sessionboard/parsers/{claude,codex,kimi}.py`,
 `sessionboard/static/index.html`, `tests/`.
 
 ## Known limits
 
+- New sessions: launching Kimi Code was verified end to end on Linux (local
+  and over an SSH hub), including the trust dialog and the typed first
+  prompt. Claude Code and Codex launching is covered by tests only. Their
+  `-- <prompt>` argument form and their trust-dialog wording are unverified
+  against real binaries, and so is matching a session to its tmux pane on
+  macOS. If that matching fails, the earliest new session in the directory
+  is used.
 - Prototype: parsing is schema-tolerant but best-effort; exotic or future
   log formats degrade to `other` events rather than failing.
 - Claude sidechain (Task subagent) attribution uses parentUuid chains;

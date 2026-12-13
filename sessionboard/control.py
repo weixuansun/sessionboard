@@ -143,14 +143,22 @@ class Controller:
         b = self.bins.get(tool) or tool
         if os.sep in b:
             return b if os.path.isfile(b) else None
-        found = self._which(b)
-        if found:
-            return found
-        if tool == "kimi":
-            alt = os.path.expanduser("~/.kimi-code/bin/kimi")
-            if os.path.isfile(alt) and os.access(alt, os.X_OK):
-                return alt
-        return None
+        # shared lookup: $PATH, then ~/.kimi-code/bin, ~/.local/bin,
+        # /opt/homebrew/bin, ... (minimal-PATH ssh / macOS launches)
+        from .launcher import resolve_bin
+        return resolve_bin(tool, b, which=self._which)
+
+    def pid_in_pane(self, pid, pane_pid):
+        """True if pid is pane_pid or one of its descendants."""
+        cur = pid
+        for _ in range(MAX_PPID_WALK):
+            if cur == pane_pid:
+                return True
+            parent = self._ppid_of(cur)
+            if not parent or parent == cur:
+                return False
+            cur = parent
+        return False
 
     def _pane_for_pid(self, pid):
         """tmux pane id owning this process, found by walking parent pids

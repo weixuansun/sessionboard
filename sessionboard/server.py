@@ -21,6 +21,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -33,6 +34,8 @@ from . import liveness as liveness_mod
 from . import slash as slash_mod
 from . import summarizer as summarizer_mod
 from .control import ControlError
+from .launcher import LaunchError, LAUNCH_TIMEOUT_S
+from .projects import ProjectMapper, build_projects, validate_path
 from .parsers import claude, codex, kimi
 
 PARSERS = {"claude": claude, "codex": codex, "kimi": kimi}
@@ -40,6 +43,8 @@ PARSERS = {"claude": claude, "codex": codex, "kimi": kimi}
 ACTIVE_STATES = ("running", "waiting", "idle", "done_unread")
 
 MAX_PROMPT_CHARS = 8000
+
+LAUNCH_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "static")
@@ -91,7 +96,8 @@ class Dashboard:
 
     def __init__(self, roots: dict, store, liveness=None, now_fn=None,
                  unread_hours=24.0, summarizer=None, controller=None,
-                 hub=None):
+                 hub=None, projects=None, launcher=None, pid_in_pane=None,
+                 launch_timeout_s=LAUNCH_TIMEOUT_S):
         self.roots = roots            # tool -> root dir
         self.store = store
         self.liveness = liveness      # Liveness or None (heuristic mode)
@@ -100,6 +106,11 @@ class Dashboard:
         self.summarizer = summarizer  # Summarizer (possibly disabled)
         self.controller = controller  # Controller (possibly disabled) or None
         self.hub = hub                # Hub (multi-host) or None
+        self.projects = projects      # ProjectStore or None
+        self.mapper = ProjectMapper(projects)
+        self.launcher = launcher      # Launcher or None (= --no-launch)
+        self._pid_in_pane = pid_in_pane
+        self.launch_timeout_s = float(launch_timeout_s)
         self._cache = {}              # path -> (mtime, size, Session)
         self._full_cache = {}         # path -> (mtime, size, Session+turns)
         self._lock = threading.Lock()
@@ -320,6 +331,233 @@ class Dashboard:
         return self.proxy(host, "POST", "/api/settings/full-access",
                           body=body)
 
+
+    # -- projects & launching new sessions -----------------------------------
+
+    def _write_block_reason(self):
+        ctl = self.controller
+        if ctl is None or ctl.disabled:
+            return "只读模式 (--no-send)"
+        return None
+
+    def launch_settings(self):
+        """Local launch availability (remote hosts report their own via
+        /api/hosts/<h>/agents)."""
+        reason = self._write_block_reason()
+        if reason is None and self.launcher is None:
+            reason = "新建 session 已禁用 (--no-launch)"
+        if reason is None and not self.launcher.enabled:
+            reason = self.launcher.disabled_reason
+        return {"enabled": reason is None, "reason": reason,
+                "projects_enabled": self._write_block_reason() is None,
+                # applies to every host (a hub refuses remote launches too)
+                "hub_block": self._hub_launch_block()}
+
+    def create_project(self, host, body):
+        body = body if isinstance(body, dict) else {}
+        reason = self._write_block_reason()
+        if reason:
+            return 403, {"error": reason}
+        if host != "local":
+            status, d = self.proxy(host, "POST", "/api/projects",
+                                   body={"path": body.get("path"),
+                                         "create": bool(body.get("create")),
+                                         "name": body.get("name")},
+                                   timeout=15)
+            if status == 200 and isinstance(d, dict) and \
+                    isinstance(d.get("project"), dict):
+                d["project"]["host"] = host
+            return status, d
+        if self.projects is None:
+            return 404, {"error": "projects 未启用"}
+        path, err = validate_path(body.get("path"),
+                                  create=bool(body.get("create")))
+        if err:
+            return 400, {"error": err}
+        entry = self.projects.add(path, body.get("name") if isinstance(
+            body.get("name"), str) else None, now_ms=self.now_fn())
+        entry["host"] = "local"
+        return 200, {"ok": True, "project": entry}
+
+    def remove_project(self, host, body):
+        body = body if isinstance(body, dict) else {}
+        reason = self._write_block_reason()
+        if reason:
+            return 403, {"error": reason}
+        if host != "local":
+            return self.proxy(host, "POST", "/api/projects/remove",
+                              body={"path": body.get("path")})
+        path = body.get("path")
+        if self.projects is None or not isinstance(path, str) or \
+                not self.projects.remove(path):
+            return 404, {"error": "没有这个已保存的 project"}
+        return 200, {"ok": True}
+
+    def agents(self, host):
+        if host != "local":
+            hub_block = self._hub_launch_block()
+            status, d = self.proxy(host, "GET", "/api/agents")
+            if status == 200 and isinstance(d, dict) and hub_block:
+                d = dict(d, enabled=False, reason=hub_block)
+            return status, d
+        if self.launcher is None:
+            return 200, {"enabled": False,
+                         "reason": self.launch_settings()["reason"],
+                         "tmux": None, "full_access_allowed": False,
+                         "agents": []}
+        info = self.launcher.agents_info()
+        block = self._write_block_reason()
+        if block:
+            info.update(enabled=False, reason=block)
+        ctl = self.controller
+        info["full_access_allowed"] = bool(
+            info["full_access_allowed"] and ctl and ctl.full_access_enabled
+            and not ctl.disabled)
+        info["full_access_default"] = {
+            t: bool(info["full_access_allowed"] and
+                    self.store.is_full_access(t)) for t in PARSERS}
+        return 200, info
+
+    def _hub_launch_block(self):
+        reason = self._write_block_reason()
+        if reason:
+            return reason
+        if self.launcher is None:
+            return "新建 session 已禁用 (--no-launch)"
+        return None
+
+    def launch(self, host, body):
+        body = body if isinstance(body, dict) else {}
+        block = self._hub_launch_block()
+        if block:
+            return 403, {"error": block}
+        tool = body.get("tool")
+        prompt = body.get("prompt")
+        prompt = prompt.strip() if isinstance(prompt, str) else ""
+        if len(prompt) > MAX_PROMPT_CHARS:
+            return 400, {"error": f"消息太长（最多 {MAX_PROMPT_CHARS} 字符）"}
+        if tool not in PARSERS:
+            return 400, {"error": f"未知 agent：{tool}"}
+        fa = bool(body.get("full_access"))
+        if host != "local":
+            status, d = self.proxy(host, "POST", "/api/launch",
+                                   body={"tool": tool,
+                                         "path": body.get("path"),
+                                         "full_access": fa,
+                                         "prompt": prompt}, timeout=20)
+            if isinstance(d, dict) and status == 200 and \
+                    isinstance(d.get("launch"), dict):
+                d["launch"]["host"] = host
+            return status, d
+        if not self.launcher.enabled:
+            return 403, {"error": self.launcher.disabled_reason}
+        ctl = self.controller
+        if fa and not (ctl and ctl.full_access_enabled):
+            return 403, {"error": "完全权限已禁用 (--no-full-access)"}
+        path, err = validate_path(body.get("path"), create=False)
+        if err:
+            return 400, {"error": err}
+        try:
+            rec = self.launcher.launch(tool, path, full_access=fa,
+                                       prompt=prompt)
+        except LaunchError as e:
+            return 409, {"error": str(e)}
+        except Exception:
+            return 500, {"error": "启动失败"}
+        rec["host"] = "local"
+        return 200, {"ok": True, "launch": rec}
+
+    def launch_get(self, host, lid):
+        if not isinstance(lid, str) or not LAUNCH_ID_RE.match(lid):
+            return 404, {"error": "not found"}
+        if host != "local":
+            status, d = self.proxy(host, "GET", f"/api/launches/{lid}")
+            if isinstance(d, dict) and isinstance(d.get("launch"), dict):
+                d["launch"]["host"] = host
+            return status, d
+        if self.launcher is None:
+            return 404, {"error": "not found"}
+        rec = self.launcher.get(lid)
+        if rec is None:
+            return 404, {"error": "not found"}
+        if rec["status"] == "starting":
+            self._match_launch(rec)
+            rec = self.launcher.get(lid)
+        out = self.launcher.public(rec)
+        out["host"] = "local"
+        return 200, {"launch": out}
+
+    def launch_answer(self, host, lid, body):
+        body = body if isinstance(body, dict) else {}
+        if not isinstance(lid, str) or not LAUNCH_ID_RE.match(lid):
+            return 404, {"error": "not found"}
+        block = self._hub_launch_block()
+        if block:
+            return 403, {"error": block}
+        choice = body.get("choice")
+        if choice not in ("accept", "reject"):
+            return 400, {"error": "choice 必须是 accept 或 reject"}
+        if host != "local":
+            return self.proxy(host, "POST", f"/api/launches/{lid}/answer",
+                              body={"choice": choice})
+        if self.launcher is None or self.launcher.get(lid) is None:
+            return 404, {"error": "not found"}
+        try:
+            rec = self.launcher.answer(lid, choice)
+        except LaunchError as e:
+            return 409, {"error": str(e)}
+        rec["host"] = "local"
+        return 200, {"ok": True, "launch": rec}
+
+    def _match_launch(self, rec):
+        """Find the session a launch produced: same tool, same (real) cwd,
+        started after the launch (5 s slack), not claimed by another
+        launch; prefer the one whose live process runs in the launch's
+        tmux pane."""
+        lid = rec["id"]
+        claimed = self.launcher.claimed_ids(exclude=lid)
+        cands = []
+        sessions = self._summaries()
+        for s in sessions:
+            if s.tool != rec["tool"] or (s.tool, s.id) in claimed:
+                continue
+            if not s.cwd or os.path.realpath(
+                    os.path.expanduser(s.cwd)) != rec["cwd"]:
+                continue
+            if (s.started_at or 0) < rec["started_at"] - 5000:
+                continue
+            cands.append(s)
+        chosen = None
+        if cands:
+            if rec.get("pane_pid") and self._pid_in_pane:
+                alive_map = self._alive_map(sessions) or {}
+                for s in cands:
+                    proc = alive_map.get((s.tool, s.id))
+                    if proc and self._pid_in_pane(proc.pid,
+                                                  rec["pane_pid"]):
+                        chosen = s
+                        break
+            if chosen is None:
+                chosen = min(cands, key=lambda s: s.started_at or 0)
+        if chosen is not None:
+            self.launcher._set(lid, status="ready", session_id=chosen.id)
+            return
+        if rec.get("attention") is not None:
+            return          # waiting on the user (start-up dialog)
+        if self.launcher.elapsed(rec) > self.launch_timeout_s:
+            self.launcher._set(
+                lid, status="error",
+                error=("等待会话日志超时：agent 已在 tmux 会话 "
+                       f"{rec['tmux']} 中运行，但还没有写出会话日志"
+                       "（没有首条消息时，部分 agent 要等你发出第一条消息"
+                       f"才创建日志）。可用 {rec['attach']} 查看"))
+        elif not self.launcher.tmux_alive(rec):
+            self.launcher._set(
+                lid, status="error",
+                error=(f"tmux 会话 {rec['tmux']} 已结束：agent 启动后退出了。"
+                       "请在终端里手动运行该 agent 查看原因"
+                       "（未登录 / 配置错误等）"))
+
     def _control_view(self, s, d, alive_map):
         """The 'control' object for the detail endpoint."""
         if self.controller is None:
@@ -410,13 +648,16 @@ class Dashboard:
         for s in sessions:
             d = self._decorate(s, alive_map, now)
             d["host"] = "local"
+            d["project_path"] = self.mapper.root_for(s.cwd)
             d["ai_summary"] = self._ai_summary(s, d["state"])
             out.append(d)
+        projects = build_projects(out, self.projects, host="local")
         if self.hub is not None and self.hub.enabled:
             for rs in self.hub.merged_sessions():
                 rs["ai_summary"] = self._ai_summary_remote(
                     rs.get("host"), rs)
                 out.append(rs)
+            projects.extend(self.hub.merged_projects())
         sm = self.summarizer
         ctl = self.controller
         send_enabled = bool(ctl and not ctl.disabled)
@@ -431,6 +672,8 @@ class Dashboard:
                                      "full_access_allowed": fa_allowed,
                                      "send_enabled": send_enabled},
                 "hosts": self.hosts_info()["hosts"],
+                "projects": projects,
+                "launch_settings": self.launch_settings(),
                 "sessions": out}
 
     def set_full_access(self, tool, enabled):
@@ -475,6 +718,12 @@ class Dashboard:
         return None
 
 
+def _swap(res):
+    """(status, payload) -> (payload, status) for _send_json(*...)."""
+    status, payload = res
+    return payload, status
+
+
 def make_handler(dashboard: Dashboard, token):
     """Build the request handler class.  token=None means --no-auth."""
 
@@ -482,6 +731,14 @@ def make_handler(dashboard: Dashboard, token):
         auth = handler.headers.get("Authorization") or ""
         if auth.startswith("Bearer "):
             return auth[7:].strip(), None
+        # An explicit ?token= wins over the cookie: browsers share cookies
+        # across ports of one host, so a stale sb_token from another
+        # sessionboard on the same host (or a rotated token) must not
+        # block the fresh tokenized URL.
+        qs = parse_qs(urlparse(handler.path).query)
+        vals = qs.get("token")
+        if vals:
+            return vals[0], "query"
         cookie = handler.headers.get("Cookie")
         if cookie:
             jar = cookies.SimpleCookie()
@@ -492,10 +749,6 @@ def make_handler(dashboard: Dashboard, token):
             morsel = jar.get("sb_token")
             if morsel is not None:
                 return morsel.value, None
-        qs = parse_qs(urlparse(handler.path).query)
-        vals = qs.get("token")
-        if vals:
-            return vals[0], "query"
         return None, None
 
     def token_ok(candidate):
@@ -613,6 +866,27 @@ def make_handler(dashboard: Dashboard, token):
             if path == "/api/hosts":
                 self._send_json(dashboard.hosts_info())
                 return
+            if path == "/api/agents":
+                self._send_json(*_swap(dashboard.agents("local")))
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "launches"]:
+                self._send_json(*_swap(dashboard.launch_get("local",
+                                                            parts[2])))
+                return
+            if path == "/api/projects":
+                self._send_json({"projects": [
+                    p for p in dashboard.scan()["projects"]
+                    if p.get("host") == "local"]})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "agents":
+                self._send_json(*_swap(dashboard.agents(parts[2])))
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "launches":
+                self._send_json(*_swap(dashboard.launch_get(parts[2],
+                                                            parts[4])))
+                return
             if path == "/api/ssh-config-hosts":
                 self._send_json(dashboard.ssh_suggestions())
                 return
@@ -673,6 +947,38 @@ def make_handler(dashboard: Dashboard, token):
             if path == "/api/hosts":
                 status, payload = dashboard.add_host(_body())
                 self._send_json(payload, status=status)
+                return
+            if path == "/api/projects":
+                self._send_json(*_swap(dashboard.create_project(
+                    "local", _body())))
+                return
+            if path == "/api/projects/remove":
+                self._send_json(*_swap(dashboard.remove_project(
+                    "local", _body())))
+                return
+            if path == "/api/launch":
+                self._send_json(*_swap(dashboard.launch("local", _body())))
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "launches"] and \
+                    parts[3] == "answer":
+                self._send_json(*_swap(dashboard.launch_answer(
+                    "local", parts[2], _body())))
+                return
+            if len(parts) == 6 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "launches" and parts[5] == "answer":
+                self._send_json(*_swap(dashboard.launch_answer(
+                    parts[2], parts[4], _body())))
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] in ("projects", "launch"):
+                fn = dashboard.create_project if parts[3] == "projects" \
+                    else dashboard.launch
+                self._send_json(*_swap(fn(parts[2], _body())))
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "projects" and parts[4] == "remove":
+                self._send_json(*_swap(dashboard.remove_project(
+                    parts[2], _body())))
                 return
             if len(parts) == 4 and parts[:2] == ["api", "hosts"] and \
                     parts[3] in ("connect", "disconnect", "reconnect",

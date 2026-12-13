@@ -19,7 +19,9 @@ import sys
 import time
 
 from .control import Controller
+from .launcher import Launcher
 from .liveness import Liveness
+from .projects import ProjectStore
 from .remote import Hub
 from .server import Dashboard, build_server, load_or_create_token
 from .store import StateStore
@@ -71,7 +73,8 @@ def demo_fixtures_dir():
 def main(argv=None):
     p = argparse.ArgumentParser(
         prog="sessionboard",
-        description="Read-only dashboard for coding-agent CLI sessions.")
+        description="Web dashboard for coding-agent CLI sessions "
+                    "(Claude Code, Codex, Kimi Code).")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--claude-root",
@@ -117,6 +120,8 @@ def main(argv=None):
                    help="read-only mode: disable chat control entirely")
     p.add_argument("--no-full-access", action="store_true",
                    help="disable the full-access toggle entirely")
+    p.add_argument("--no-launch", action="store_true",
+                   help="disable creating new agent sessions from the UI")
     p.add_argument("--resume-claude-args", default=None,
                    help="custom args for headless claude resume "
                         "(shlex-split; default: --permission-mode default)")
@@ -198,10 +203,22 @@ def main(argv=None):
         hub = Hub(os.path.join(state_dir, "hosts.json"), state_dir,
                   ssh_bin=args.ssh_bin, ssh_config=args.ssh_config)
 
+    state_dir = os.path.dirname(store.path)
+    projects = ProjectStore(os.path.join(state_dir, "projects.json"))
+    launcher = None
+    if not args.no_launch:
+        launcher = Launcher(
+            disabled_reason="只读模式 (--no-send)" if args.no_send else
+            ("--demo 模式不能新建 session" if args.demo else None),
+            bins={"claude": args.claude_bin, "codex": args.codex_bin,
+                  "kimi": args.kimi_bin},
+            full_access_enabled=not args.no_full_access)
+
     dashboard = Dashboard(roots, store, liveness=liveness, now_fn=now_fn,
                           unread_hours=args.unread_hours,
                           summarizer=summarizer, controller=controller,
-                          hub=hub)
+                          hub=hub, projects=projects, launcher=launcher,
+                          pid_in_pane=controller.pid_in_pane)
 
     if args.demo and args.now is None:
         # Demo mode: pretend "now" is just after the latest fixture event,
@@ -251,6 +268,9 @@ def main(argv=None):
             "toggle available"
         print(f"  chat control: enabled (tmux / headless resume; "
               f"full-access {fa})", flush=True)
+    ls = dashboard.launch_settings()
+    print("  new sessions: " + ("enabled (tmux)" if ls["enabled"] else
+                                f"disabled ({ls['reason']})"), flush=True)
     print(f"  local:   http://127.0.0.1:{bound_port}/{suffix}", flush=True)
     if args.host == "0.0.0.0":
         for ip in primary_ips():
