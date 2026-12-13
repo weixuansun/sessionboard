@@ -212,7 +212,8 @@ def main(argv=None):
             ("--demo 模式不能新建 session" if args.demo else None),
             bins={"claude": args.claude_bin, "codex": args.codex_bin,
                   "kimi": args.kimi_bin},
-            full_access_enabled=not args.no_full_access)
+            full_access_enabled=not args.no_full_access,
+            state_dir=state_dir)
 
     dashboard = Dashboard(roots, store, liveness=liveness, now_fn=now_fn,
                           unread_hours=args.unread_hours,

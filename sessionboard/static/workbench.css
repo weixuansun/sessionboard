@@ -1,0 +1,192 @@
+/* Workbench extensions: SSE badge, tabs, inbox, split pane, approvals, tags, worktree */
+
+/* ---------- topbar extras ---------- */
+.badge.sse{
+  text-transform:none;letter-spacing:0;font-size:11px;
+  color:var(--faint);border-color:var(--border);background:var(--panel2);
+}
+.badge.sse.live{color:var(--green);border-color:#234a30;background:#13261a}
+#split-btn{margin-left:auto}
+#hosts-btn{margin-left:0 !important}
+#notif-btn,#split-btn{
+  height:30px;padding:0 10px;border:1px solid var(--border);border-radius:6px;
+  color:var(--muted);font-size:12px;display:inline-flex;align-items:center;gap:4px;
+  white-space:nowrap;
+}
+#notif-btn:hover,#split-btn:hover{color:var(--text);border-color:var(--border2)}
+#notif-btn.on,#split-btn.on{color:var(--accent);border-color:#2b3a55;background:#16202f}
+
+/* ---------- workbench tabbar ---------- */
+#tabbar{
+  flex:0 0 auto;display:flex;align-items:center;gap:4px;
+  padding:5px 12px;background:var(--bg);border-bottom:1px solid var(--border);
+  overflow-x:auto;scrollbar-width:thin;
+}
+.wtab{
+  flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;
+  height:28px;padding:0 10px;border-radius:6px;
+  border:1px solid var(--border);background:var(--panel);
+  color:var(--muted);font-size:12px;max-width:220px;cursor:pointer;
+}
+.wtab:hover{color:var(--text);border-color:var(--border2)}
+.wtab.active{color:var(--text);border-color:var(--accent);background:#16202f}
+.wtab.in-split{border-style:dashed;border-color:#4b6a9b}
+.wtab-dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto}
+.wtab-dot.running{background:var(--green)}
+.wtab-dot.waiting{background:var(--gold)}
+.wtab-dot.done_unread{background:var(--accent)}
+.wtab-dot.idle,.wtab-dot.history{background:var(--faint)}
+.wtab-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wtab-x{
+  margin-left:2px;color:var(--faint);font-size:13px;line-height:1;
+  padding:0 2px;border-radius:3px;
+}
+.wtab-x:hover{color:var(--text);background:var(--panel2)}
+
+/* ---------- split pane layout ---------- */
+#split-pane{
+  flex:0 0 46%;max-width:680px;min-width:340px;
+  border-left:1px solid var(--border2);background:var(--bg);
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+}
+.sp-bar{
+  flex:0 0 auto;display:flex;align-items:center;gap:6px;
+  padding:8px 12px;border-bottom:1px solid var(--border);background:var(--panel);
+}
+.sp-bar-title{font-size:12.5px;font-weight:650;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-bar-spacer{flex:1}
+.sp-scroll{flex:1;overflow-y:auto;padding:12px 14px 18px;min-height:0}
+.sp-empty{
+  margin:auto;text-align:center;color:var(--muted);padding:32px 24px;max-width:340px;
+  font-size:13px;line-height:1.6;
+}
+.sp-picker{
+  margin-top:14px;display:flex;flex-direction:column;gap:6px;text-align:left;
+}
+.sp-pick-item{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;
+  border:1px solid var(--border);border-radius:8px;background:var(--panel);
+  color:var(--text);font-size:12.5px;width:100%;
+}
+.sp-pick-item:hover{border-color:var(--accent);background:var(--panel2)}
+.sp-pick-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------- inbox / needs attention ---------- */
+#inbox{
+  margin-bottom:18px;border:1px solid #4a3f28;border-radius:10px;
+  background:linear-gradient(180deg,#201c13 0%,#171a22 100%);
+  padding:10px 14px;
+}
+.inbox-head{
+  display:flex;align-items:center;gap:8px;margin-bottom:8px;
+}
+.inbox-title{font-size:12.5px;font-weight:700;color:var(--gold);letter-spacing:.2px}
+.inbox-sub{font-size:11.5px;color:var(--muted)}
+.inbox-list{display:flex;flex-direction:column;gap:6px}
+.inbox-item{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:7px 10px;border-radius:8px;background:rgba(15,17,21,.7);
+  border:1px solid var(--border);cursor:pointer;
+}
+.inbox-item:hover{border-color:var(--border2);background:var(--panel2)}
+.inbox-item.perm{border-color:#6b4b22;background:#241c11}
+.inbox-main{flex:1;min-width:180px;display:flex;flex-direction:column;gap:2px}
+.inbox-line1{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px}
+.inbox-name{font-weight:650;color:var(--text)}
+.inbox-line2{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60ch}
+.inbox-acts{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+
+/* ---------- metadata badges (title, tags, branch, worktree) ---------- */
+.card-title-row{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;
+}
+.card-custom-title{font-size:13.5px;font-weight:700;color:var(--text)}
+.git-badge{
+  font-size:10.5px;padding:1px 6px;border-radius:4px;
+  border:1px solid var(--border2);background:var(--bg);color:var(--muted);
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.git-badge.wt{
+  color:#7ee787;border-color:#234a30;background:#13261a;
+}
+.tag-row{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.tag-chip{
+  font-size:10.5px;padding:1px 6px;border-radius:10px;
+  border:1px solid #2b3a55;background:#16202f;color:#a8c7fa;
+}
+.note-banner{
+  font-size:12px;color:var(--muted);background:var(--panel2);
+  border-left:2px solid var(--accent);padding:6px 10px;border-radius:0 6px 6px 0;
+  margin-bottom:10px;white-space:pre-wrap;
+}
+
+/* ---------- card quick actions & inline reply ---------- */
+.card-acts{display:flex;align-items:center;gap:5px}
+.mini-btn{
+  font-size:11px;padding:2px 7px;border-radius:5px;
+  border:1px solid var(--border2);color:var(--muted);background:var(--panel2);
+  white-space:nowrap;
+}
+.mini-btn:hover{color:var(--text);border-color:var(--accent)}
+.mini-btn.ok{color:#0b1020;background:var(--green);border-color:var(--green);font-weight:650}
+.mini-btn.ok:hover{opacity:.9;color:#0b1020}
+.mini-btn.danger{color:#f0a8ad;border-color:#5b2b30;background:#2a1719}
+.mini-btn.danger:hover{background:#3a1d20;color:#ffd0d4}
+.mini-btn.warn{color:var(--gold);border-color:#4a3f28;background:#262014}
+.mini-btn.warn:hover{background:#332a18}
+.quick-reply{
+  display:flex;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);
+}
+.quick-reply input{
+  flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);
+  border-radius:6px;color:var(--text);padding:5px 8px;font-size:12px;outline:none;
+}
+.quick-reply input:focus{border-color:var(--accent)}
+
+/* ---------- detail header actions ---------- */
+.detail-acts{
+  margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+}
+
+/* ---------- web approval box ---------- */
+.approve-box{
+  margin:12px 0 10px;border:1px solid #6b4b22;border-radius:10px;
+  background:#221b10;padding:12px 14px;
+}
+.approve-head{
+  display:flex;align-items:center;gap:8px;margin-bottom:8px;
+}
+.approve-title{font-size:13px;font-weight:700;color:var(--gold)}
+.approve-pre{
+  background:#0d0f14;border:1px solid var(--border);border-radius:7px;
+  padding:8px 10px;font-size:11.5px;line-height:1.45;color:var(--text);
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto;
+  margin-bottom:10px;
+}
+.approve-btns{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.approve-hint{font-size:11px;color:var(--faint);margin-top:6px}
+
+/* ---------- terminal pane modal ---------- */
+.pane-pre{
+  background:#0a0c10;border:1px solid var(--border);border-radius:8px;
+  padding:10px 12px;font-size:11.5px;line-height:1.45;color:#dbe4f3;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  white-space:pre-wrap;word-break:break-word;max-height:58vh;overflow-y:auto;
+}
+
+/* ---------- worktree launch section ---------- */
+.wt-box{
+  border:1px solid var(--border);border-radius:8px;padding:9px 11px;
+  background:var(--bg);display:flex;flex-direction:column;gap:7px;
+}
+.wt-branch-row{display:flex;flex-direction:column;gap:4px;margin-top:2px}
+
+@media (max-width:1040px){
+  #split-pane{
+    position:fixed;top:52px;right:0;bottom:0;z-index:35;
+    width:min(540px,95vw);max-width:none;min-width:0;
+    box-shadow:-6px 0 28px rgba(0,0,0,.6);
+  }
+}

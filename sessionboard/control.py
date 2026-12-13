@@ -220,11 +220,13 @@ class Controller:
     # --------------------------------------------------------------- status
 
     def status(self, tool, session_id, state, last_event_kind, alive,
-               pid=None, cwd=None):
+               pid=None, cwd=None, capture_approval=False):
         """Control view for one session (see API docs for the shape)."""
         base = {"enabled": not self.disabled, "channel": "none",
                 "can_send": False, "reason": None, "mode": None,
                 "pane": None,
+                "can_interrupt": False, "can_stop": False,
+                "can_approve": False, "approval_text": None,
                 "full_access": False,
                 "full_access_setting": self.full_access_setting(tool)}
         if self.disabled:
@@ -251,12 +253,31 @@ class Controller:
             if self._resolve_bin(tool) is None:
                 channel_reason = f"找不到 {tool} 命令"
 
-        # 2) gating, most specific first
+        # 2) lifecycle capabilities (interrupt / stop / web approval)
         key = self._key(tool, session_id)
-        if self._in_flight(key):
+        in_flight = self._in_flight(key)
+        entry = self._inflight.get(key)
+        resume_running = bool(entry and entry[0] == "resume")
+        if base["channel"] == "tmux" and base["pane"]:
+            base["can_interrupt"] = True
+            base["can_stop"] = True
+            if last_event_kind == "permission_request":
+                base["can_approve"] = True
+                if capture_approval:
+                    base["approval_text"] = self.capture_pane(
+                        base["pane"], max_lines=22, max_chars=1400)
+        elif resume_running:
+            base["can_interrupt"] = True
+            base["can_stop"] = True
+
+        # 3) gating for prompt send, most specific first
+        if in_flight:
             base["reason"] = "上一条还在处理中"
         elif last_event_kind == "permission_request":
-            base["reason"] = "agent 在等你批准操作，请在终端里处理"
+            base["reason"] = (
+                "agent 在等你批准操作，可直接在下方审批或在终端里处理"
+                if base["can_approve"]
+                else "agent 在等你批准操作，请在终端里处理")
         elif state == "running":
             base["reason"] = "agent 正在运行，等它停下再发"
         elif channel_reason:
@@ -264,6 +285,121 @@ class Controller:
         else:
             base["can_send"] = base["channel"] in ("tmux", "resume")
         return base
+
+    # ------------------------------------------------- pane / lifecycle
+
+    def capture_pane(self, pane, max_lines=30, max_chars=2400):
+        """Return cleaned tail text from a tmux pane, or None on error."""
+        if not pane:
+            return None
+        try:
+            r = self._runner(["tmux", "capture-pane", "-p", "-t", pane])
+        except Exception:
+            return None
+        if getattr(r, "returncode", 1) != 0:
+            return None
+        raw = getattr(r, "stdout", "") or ""
+        lines = [ln.rstrip() for ln in raw.splitlines()]
+        while lines and not lines[-1].strip():
+            lines.pop()
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        tail = lines[-max_lines:] if max_lines else lines
+        text = "\n".join(tail)
+        if max_chars and len(text) > max_chars:
+            text = text[-max_chars:]
+        return text
+
+    def interrupt(self, tool, session_id, cv, key="ctrl_c"):
+        """Send Ctrl-C / Escape to a live tmux pane, or terminate an
+        in-flight headless resume subprocess."""
+        if self.disabled:
+            raise ControlError("只读模式 (--no-send)")
+        k = self._key(tool, session_id)
+        entry = self._inflight.get(k)
+        if entry and entry[0] == "resume" and entry[1].poll() is None:
+            try:
+                entry[1].terminate()
+            except OSError as e:
+                raise ControlError(f"中断失败：{e.strerror or e}")
+            self._inflight.pop(k, None)
+            print(f"interrupt: tool={tool} id={session_id[:8]} "
+                  f"channel=resume", flush=True)
+            return {"channel": "resume", "action": "interrupt"}
+        if cv.get("channel") == "tmux" and cv.get("pane"):
+            tmux_key = "Escape" if key == "esc" else "C-c"
+            r = self._runner(["tmux", "send-keys", "-t", cv["pane"],
+                              tmux_key])
+            if getattr(r, "returncode", 1) != 0:
+                raise ControlError("tmux 发送中断信号失败")
+            self._inflight.pop(k, None)
+            print(f"interrupt: tool={tool} id={session_id[:8]} "
+                  f"channel=tmux key={tmux_key}", flush=True)
+            return {"channel": "tmux", "pane": cv["pane"], "key": tmux_key}
+        raise ControlError("当前会话不支持远程中断（非 tmux 存活会话）")
+
+    def stop(self, tool, session_id, cv):
+        """Close the tmux pane or terminate the in-flight resume process."""
+        if self.disabled:
+            raise ControlError("只读模式 (--no-send)")
+        k = self._key(tool, session_id)
+        entry = self._inflight.get(k)
+        if entry and entry[0] == "resume" and entry[1].poll() is None:
+            try:
+                entry[1].terminate()
+            except OSError as e:
+                raise ControlError(f"停止失败：{e.strerror or e}")
+            self._inflight.pop(k, None)
+            print(f"stop: tool={tool} id={session_id[:8]} channel=resume",
+                  flush=True)
+            return {"channel": "resume", "action": "stop"}
+        if cv.get("channel") == "tmux" and cv.get("pane"):
+            r = self._runner(["tmux", "kill-pane", "-t", cv["pane"]])
+            if getattr(r, "returncode", 1) != 0:
+                raise ControlError("关闭 tmux 窗格失败")
+            self._inflight.pop(k, None)
+            print(f"stop: tool={tool} id={session_id[:8]} "
+                  f"channel=tmux pane={cv['pane']}", flush=True)
+            return {"channel": "tmux", "pane": cv["pane"], "action": "stop"}
+        raise ControlError("当前会话不在 tmux 中运行，无法远程停止")
+
+    def approve(self, tool, session_id, choice, cv):
+        """Answer a pending approval / permission prompt in a tmux pane.
+        choice:
+          accept -> Enter (select highlighted default / allow once)
+          reject -> Escape (cancel / deny)
+          y      -> literal 'y' + Enter
+          n      -> literal 'n' + Enter
+        """
+        if self.disabled:
+            raise ControlError("只读模式 (--no-send)")
+        if choice not in ("accept", "reject", "y", "n"):
+            raise ControlError("未知审批选项（支持 accept / reject / y / n）")
+        if cv.get("channel") != "tmux" or not cv.get("pane"):
+            raise ControlError("仅 tmux 会话支持网页审批")
+        pane = cv["pane"]
+        if choice in ("y", "n"):
+            r1 = self._runner(["tmux", "send-keys", "-t", pane, "-l", "--",
+                               choice])
+            r2 = None
+            if getattr(r1, "returncode", 1) == 0:
+                if self._enter_delay > 0:
+                    self._sleep(min(self._enter_delay, 0.2))
+                r2 = self._runner(["tmux", "send-keys", "-t", pane, "Enter"])
+            if getattr(r1, "returncode", 1) != 0 or \
+                    getattr(r2, "returncode", 1) != 0:
+                raise ControlError("tmux 发送审批失败")
+        else:
+            tmux_key = "Enter" if choice == "accept" else "Escape"
+            r = self._runner(["tmux", "send-keys", "-t", pane, tmux_key])
+            if getattr(r, "returncode", 1) != 0:
+                raise ControlError("tmux 发送审批失败")
+        # Brief guard (3s) so rapid double-clicks don't send twice.
+        self._inflight[self._key(tool, session_id)] = (
+            "tmux", self._clock() + min(self._ttl, 3.0))
+        print(f"approve: tool={tool} id={session_id[:8]} choice={choice}",
+              flush=True)
+        return {"channel": "tmux", "pane": pane, "choice": choice}
 
     # ----------------------------------------------------------------- send
 

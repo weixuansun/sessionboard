@@ -1,5 +1,6 @@
 from sessionboard.classify import (
-    classify, RUNNING_WINDOW_MS, IDLE_AFTER_MS, HEURISTIC_ALIVE_WINDOW_MS)
+    classify, RUNNING_WINDOW_MS, TURN_END_SETTLE_MS,
+    IDLE_AFTER_MS, HEURISTIC_ALIVE_WINDOW_MS)
 
 NOW = 1_800_000_000_000
 
@@ -17,9 +18,12 @@ def test_running_recent_write():
 
 
 def test_running_recent_write_wins_over_turn_end():
-    # recently written turn end: still running (agent may continue)
-    assert classify(sess(NOW - 5_000, "assistant_turn_end"),
+    # very recently written turn end (within 3s settle window): still running
+    assert classify(sess(NOW - 1_000, "assistant_turn_end"),
                     alive=True, seen_at=NOW, now=NOW) == "running"
+    # after 3s settle window: flips to waiting so chat input unlocks quickly
+    assert classify(sess(NOW - TURN_END_SETTLE_MS - 1_000, "assistant_turn_end"),
+                    alive=True, seen_at=NOW, now=NOW) == "waiting"
 
 
 def test_waiting_turn_end():

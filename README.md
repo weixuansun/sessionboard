@@ -502,17 +502,56 @@ host-prefixed mirrors of every session route
 `local` means this machine), `GET /healthz` (unauthenticated, no data).
 `/api/sessions` gains per-session `"host"` and top-level `"hosts"`.
 
+## Multi-agent workbench & real-time sync
+
+Designed for managing several concurrent agent sessions across one or more
+projects:
+
+- **Git worktree isolation**: when launching a new session inside a Git
+  repository, enable **独立 Git Worktree 隔离** (optionally specifying a
+  branch name, defaulting to `sb/<agent>-<hex>`). The worktree is created
+  under `<state dir>/worktrees/` and automatically grouped back under the
+  parent project on the canvas with an `⎇ wt:<branch>` badge.
+- **Needs Attention inbox & web approval**: sessions waiting for approval,
+  waiting for a reply, or newly completed (`done_unread`) appear in the top
+  **待处理队列** on the board. For live tmux sessions paused on a
+  `permission_request`, sessionboard captures the pane excerpt and offers
+  one-click **批准 (Enter)** / **拒绝 (Esc)** / `y` / `n` buttons directly
+  in the inbox, card, and session view.
+- **Session lifecycle & metadata**: rename any session, add tags and notes
+  (`POST .../meta`), inspect a live tmux terminal snapshot (`GET .../pane`),
+  interrupt a running turn with Ctrl+C (`POST .../interrupt`), or stop/close
+  the tmux pane (`POST .../stop`). After an explicit `assistant_turn_end`,
+  sessions settle to `waiting` in 3 s instead of 30 s so the chat box unlocks
+  quickly.
+- **Multi-session split workbench & tabs**: open multiple sessions in a top
+  tab bar (`#tabbar`), or toggle **◫ 分屏** to monitor and control a second
+  session side-by-side next to the board or another session. Waiting cards
+  also support inline **💬 快速回复**.
+- **SSE real-time push**: `GET /api/events` streams board updates over
+  Server-Sent Events (stdlib only, no dependencies) with instant push after
+  POST actions and automatic fallback to polling. Optional browser desktop
+  notifications (**🔔**) alert on new approvals, waiting turns, or completed
+  sessions.
+
 ## API
 
 - `GET /api/sessions` — `{liveness, now, unread_hours, sessions:[summary + state + alive]}`
+- `GET /api/events` — Server-Sent Events stream (`event: board` with `changed_keys`)
 - `GET /api/sessions/<tool>/<id>` — full workflow (turns, steps,
-  subagents, conclusions) plus `state`, `alive` and `liveness`;
+  subagents, conclusions) plus `state`, `alive`, `liveness`, `control`
+  (including `can_interrupt`, `can_stop`, `can_approve`, `approval_text`);
   also marks the session seen
+- `GET /api/sessions/<tool>/<id>/pane` — live tmux pane text snapshot
 - `POST /api/sessions/<tool>/<id>/seen` — mark seen
 - `POST /api/sessions/<tool>/<id>/collapse` — collapse to history
 - `POST /api/sessions/<tool>/<id>/pin` — pin back to canvas
+- `POST /api/sessions/<tool>/<id>/meta` — body `{"title", "note", "tags"}`
 - `POST /api/sessions/<tool>/<id>/send` — body `{"prompt": "..."}`; chat
   control (see below)
+- `POST /api/sessions/<tool>/<id>/approve` — body `{"choice": "accept"|"reject"|"y"|"n"}`
+- `POST /api/sessions/<tool>/<id>/interrupt` — body `{"key": "ctrl_c"|"esc"}`
+- `POST /api/sessions/<tool>/<id>/stop` — close tmux pane or terminate resume process
 
 POST bodies are JSON; `collapse`/`pin` accept `{"value": true|false}`.
 Auth: cookie `sb_token`, `Authorization: Bearer`, or `?token=` (302 +

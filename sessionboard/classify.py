@@ -37,7 +37,8 @@ Collapsing IS a state override: collapsed sessions are always "history".
 
 from __future__ import annotations
 
-RUNNING_WINDOW_MS = 30_000            # 30 s
+RUNNING_WINDOW_MS = 30_000            # 30 s (mid-work writes)
+TURN_END_SETTLE_MS = 3_000            # 3 s settle after assistant_turn_end
 IDLE_AFTER_MS = 15 * 60_000           # 15 min
 HEURISTIC_ALIVE_WINDOW_MS = 2 * 3600_000  # 2 h
 DEFAULT_UNREAD_WINDOW_MS = 24 * 3600_000  # 24 h (--unread-hours)
@@ -73,8 +74,8 @@ def classify(session, alive, seen_at, now,
     updated = get("updated_at", 0) or 0
     kind = get("last_event_kind", "other")
     age = now - updated
-    recent = age <= RUNNING_WINDOW_MS
     endish = kind in ENDISH_KINDS
+    recent = age <= RUNNING_WINDOW_MS
 
     def dead_state():
         if (seen_at is None or updated > seen_at) and \
@@ -95,6 +96,10 @@ def classify(session, alive, seen_at, now,
         # user right now, even if it was written a second ago.
         if kind == "permission_request":
             return WAITING
+        # After an explicit assistant_turn_end on a live process, use a
+        # short 3s settle window instead of 30s so chat control unlocks fast.
+        if kind == "assistant_turn_end":
+            return RUNNING if age <= TURN_END_SETTLE_MS else WAITING
         if recent:
             return RUNNING
         if endish:

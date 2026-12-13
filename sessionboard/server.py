@@ -21,6 +21,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import threading
@@ -30,13 +31,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 from . import classify as classify_mod
+from . import events as events_mod
 from . import liveness as liveness_mod
 from . import slash as slash_mod
 from . import summarizer as summarizer_mod
+from . import worktree as worktree_mod
 from .control import ControlError
 from .launcher import LaunchError, LAUNCH_TIMEOUT_S
 from .projects import ProjectMapper, build_projects, validate_path
 from .parsers import claude, codex, kimi
+
+STATIC_CONTENT_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".html": "text/html; charset=utf-8",
+}
+SAFE_STATIC_RE = re.compile(r"^[A-Za-z0-9._-]+\.(css|js|svg|html)$")
 
 PARSERS = {"claude": claude, "codex": codex, "kimi": kimi}
 
@@ -114,6 +125,11 @@ class Dashboard:
         self._cache = {}              # path -> (mtime, size, Session)
         self._full_cache = {}         # path -> (mtime, size, Session+turns)
         self._lock = threading.Lock()
+        self.events = events_mod.EventBroker(self.scan)
+
+    def notify_change(self):
+        if self.events is not None:
+            self.events.notify()
 
     @property
     def liveness_mode(self) -> str:
@@ -293,33 +309,74 @@ class Dashboard:
             if d is None:
                 return 404, {"error": "not found"}
             self.store.mark_seen(tool, sid, self.now_fn())
+            self.notify_change()
             return 200, d
         return self.proxy(host, "GET", f"/api/sessions/{tool}/{sid}",
                           timeout=15)
+
+    def host_session_pane(self, host, tool, sid):
+        if host == "local":
+            return self.pane_snapshot(tool, sid)
+        return self.proxy(host, "GET", f"/api/sessions/{tool}/{sid}/pane",
+                          timeout=10)
 
     def host_session_post(self, host, tool, sid, action, body):
         body = body if isinstance(body, dict) else {}
         if host == "local":
             if action == "seen":
                 self.store.mark_seen(tool, sid, self.now_fn())
+                self.notify_change()
                 return 200, {"ok": True}
             if action == "collapse":
                 self.store.set_collapsed(tool, sid,
                                          bool(body.get("value", True)))
+                self.notify_change()
                 return 200, {"ok": True}
             if action == "pin":
                 self.store.set_pinned(tool, sid,
                                       bool(body.get("value", True)))
+                self.notify_change()
                 return 200, {"ok": True}
+            if action == "meta":
+                res = self.set_meta(tool, sid, body)
+                if res[0] == 200:
+                    self.notify_change()
+                return res
             if action == "send":
                 prompt = body.get("prompt")
-                return self.send(tool, sid,
-                                 prompt if isinstance(prompt, str) else "")
+                res = self.send(tool, sid,
+                                prompt if isinstance(prompt, str) else "")
+                if res[0] == 200:
+                    self.notify_change()
+                return res
+            if action == "interrupt":
+                key = body.get("key") if isinstance(body.get("key"), str) \
+                    else "ctrl_c"
+                res = self.interrupt(tool, sid, key=key)
+                if res[0] == 200:
+                    self.notify_change()
+                return res
+            if action == "stop":
+                res = self.stop(tool, sid)
+                if res[0] == 200:
+                    self.notify_change()
+                return res
+            if action == "approve":
+                choice = body.get("choice")
+                res = self.approve(tool, sid,
+                                   choice if isinstance(choice, str) else "")
+                if res[0] == 200:
+                    self.notify_change()
+                return res
             return 404, {"error": "not found"}
-        timeout = 20 if action == "send" else 10
-        return self.proxy(host, "POST",
-                          f"/api/sessions/{tool}/{sid}/{action}",
-                          body=body, timeout=timeout)
+        timeout = 20 if action in ("send", "approve", "interrupt", "stop") \
+            else 10
+        res = self.proxy(host, "POST",
+                         f"/api/sessions/{tool}/{sid}/{action}",
+                         body=body, timeout=timeout)
+        if res[0] == 200:
+            self.notify_change()
+        return res
 
     def host_settings(self, host, body):
         body = body if isinstance(body, dict) else {}
@@ -377,6 +434,7 @@ class Dashboard:
         entry = self.projects.add(path, body.get("name") if isinstance(
             body.get("name"), str) else None, now_ms=self.now_fn())
         entry["host"] = "local"
+        self.notify_change()
         return 200, {"ok": True, "project": entry}
 
     def remove_project(self, host, body):
@@ -385,12 +443,16 @@ class Dashboard:
         if reason:
             return 403, {"error": reason}
         if host != "local":
-            return self.proxy(host, "POST", "/api/projects/remove",
-                              body={"path": body.get("path")})
+            res = self.proxy(host, "POST", "/api/projects/remove",
+                             body={"path": body.get("path")})
+            if res[0] == 200:
+                self.notify_change()
+            return res
         path = body.get("path")
         if self.projects is None or not isinstance(path, str) or \
                 not self.projects.remove(path):
             return 404, {"error": "没有这个已保存的 project"}
+        self.notify_change()
         return 200, {"ok": True}
 
     def agents(self, host):
@@ -439,15 +501,25 @@ class Dashboard:
         if tool not in PARSERS:
             return 400, {"error": f"未知 agent：{tool}"}
         fa = bool(body.get("full_access"))
+        wt = bool(body.get("worktree"))
+        branch = body.get("branch") if isinstance(body.get("branch"), str) \
+            else None
+        title = body.get("title") if isinstance(body.get("title"), str) \
+            else None
         if host != "local":
             status, d = self.proxy(host, "POST", "/api/launch",
                                    body={"tool": tool,
                                          "path": body.get("path"),
                                          "full_access": fa,
-                                         "prompt": prompt}, timeout=20)
+                                         "prompt": prompt,
+                                         "worktree": wt,
+                                         "branch": branch,
+                                         "title": title}, timeout=25)
             if isinstance(d, dict) and status == 200 and \
                     isinstance(d.get("launch"), dict):
                 d["launch"]["host"] = host
+            if status == 200:
+                self.notify_change()
             return status, d
         if not self.launcher.enabled:
             return 403, {"error": self.launcher.disabled_reason}
@@ -459,12 +531,14 @@ class Dashboard:
             return 400, {"error": err}
         try:
             rec = self.launcher.launch(tool, path, full_access=fa,
-                                       prompt=prompt)
+                                       prompt=prompt, worktree=wt,
+                                       branch=branch, title=title)
         except LaunchError as e:
             return 409, {"error": str(e)}
         except Exception:
             return 500, {"error": "启动失败"}
         rec["host"] = "local"
+        self.notify_change()
         return 200, {"ok": True, "launch": rec}
 
     def launch_get(self, host, lid):
@@ -541,6 +615,17 @@ class Dashboard:
                 chosen = min(cands, key=lambda s: s.started_at or 0)
         if chosen is not None:
             self.launcher._set(lid, status="ready", session_id=chosen.id)
+            if rec.get("title"):
+                self.store.set_meta(chosen.tool, chosen.id,
+                                    title=rec.get("title"))
+            self.store.set_launch_meta(
+                chosen.tool, chosen.id,
+                tmux=rec.get("tmux"),
+                pane=rec.get("pane"),
+                worktree_branch=rec.get("worktree_branch"),
+                parent_project=rec.get("project_path") if rec.get("worktree")
+                else None)
+            self.notify_change()
             return
         if rec.get("attention") is not None:
             return          # waiting on the user (start-up dialog)
@@ -558,18 +643,118 @@ class Dashboard:
                        "请在终端里手动运行该 agent 查看原因"
                        "（未登录 / 配置错误等）"))
 
-    def _control_view(self, s, d, alive_map):
+    def _control_view(self, s, d, alive_map, capture_approval=False):
         """The 'control' object for the detail endpoint."""
         if self.controller is None:
             return {"enabled": False, "channel": "disabled",
                     "can_send": False, "reason": "只读模式 (--no-send)",
-                    "mode": None, "pane": None}
+                    "mode": None, "pane": None,
+                    "can_interrupt": False, "can_stop": False,
+                    "can_approve": False, "approval_text": None}
         proc = alive_map.get((s.tool, s.id)) if alive_map else None
         return self.controller.status(
             s.tool, s.id, state=d["state"],
             last_event_kind=s.last_event_kind,
             alive=None if alive_map is None else proc is not None,
-            pid=proc.pid if proc else None, cwd=s.cwd)
+            pid=proc.pid if proc else None, cwd=s.cwd,
+            capture_approval=capture_approval)
+
+    def _find_session(self, tool, session_id):
+        parser = PARSERS.get(tool)
+        if parser is None:
+            return None
+        for path in parser.discover(self.roots.get(tool, "")) or []:
+            s = self._summary(tool, path)
+            if s is not None and s.id == session_id:
+                return s
+        return None
+
+    def set_meta(self, tool, session_id, body):
+        """POST /meta: update title / note / tags for a session."""
+        if tool not in PARSERS:
+            return 404, {"error": "not found"}
+        if not isinstance(body, dict):
+            return 400, {"error": "请求格式错误"}
+        title = body.get("title") if "title" in body else None
+        note = body.get("note") if "note" in body else None
+        tags = body.get("tags") if "tags" in body else None
+        meta = self.store.set_meta(tool, session_id, title=title,
+                                   note=note, tags=tags)
+        return 200, {"ok": True, "meta": meta}
+
+    def interrupt(self, tool, session_id, key="ctrl_c"):
+        """POST /interrupt: send Ctrl-C/Esc to tmux or terminate resume."""
+        if self.controller is None or self.controller.disabled:
+            return 403, {"error": "只读模式 (--no-send)"}
+        s = self._find_session(tool, session_id)
+        if s is None:
+            return 404, {"error": "not found"}
+        alive_map = self._alive_map(self._summaries())
+        d = self._decorate(s, alive_map, self.now_fn())
+        cv = self._control_view(s, d, alive_map)
+        try:
+            res = self.controller.interrupt(tool, session_id, cv, key=key)
+        except ControlError as e:
+            return 409, {"error": str(e)}
+        except Exception:
+            return 500, {"error": "中断失败"}
+        return 200, {"ok": True, **res}
+
+    def stop(self, tool, session_id):
+        """POST /stop: close tmux pane or terminate resume subprocess."""
+        if self.controller is None or self.controller.disabled:
+            return 403, {"error": "只读模式 (--no-send)"}
+        s = self._find_session(tool, session_id)
+        if s is None:
+            return 404, {"error": "not found"}
+        alive_map = self._alive_map(self._summaries())
+        d = self._decorate(s, alive_map, self.now_fn())
+        cv = self._control_view(s, d, alive_map)
+        try:
+            res = self.controller.stop(tool, session_id, cv)
+        except ControlError as e:
+            return 409, {"error": str(e)}
+        except Exception:
+            return 500, {"error": "停止失败"}
+        return 200, {"ok": True, **res}
+
+    def approve(self, tool, session_id, choice):
+        """POST /approve: answer pending approval prompt via tmux."""
+        if self.controller is None or self.controller.disabled:
+            return 403, {"error": "只读模式 (--no-send)"}
+        if choice not in ("accept", "reject", "y", "n"):
+            return 400, {"error": "choice 必须是 accept / reject / y / n"}
+        s = self._find_session(tool, session_id)
+        if s is None:
+            return 404, {"error": "not found"}
+        alive_map = self._alive_map(self._summaries())
+        d = self._decorate(s, alive_map, self.now_fn())
+        cv = self._control_view(s, d, alive_map)
+        try:
+            res = self.controller.approve(tool, session_id, choice, cv)
+        except ControlError as e:
+            return 409, {"error": str(e)}
+        except Exception:
+            return 500, {"error": "审批发送失败"}
+        return 200, {"ok": True, **res}
+
+    def pane_snapshot(self, tool, session_id):
+        """GET /pane: capture tail text of a live tmux pane."""
+        if self.controller is None:
+            return 404, {"error": "不可用"}
+        s = self._find_session(tool, session_id)
+        if s is None:
+            return 404, {"error": "not found"}
+        alive_map = self._alive_map(self._summaries())
+        d = self._decorate(s, alive_map, self.now_fn())
+        cv = self._control_view(s, d, alive_map)
+        pane = cv.get("pane")
+        if not pane:
+            return 404, {"error": "该会话没有关联的 tmux 窗格"}
+        text = self.controller.capture_pane(pane, max_lines=40, max_chars=3600)
+        if text is None:
+            return 409, {"error": "无法读取 tmux 窗格内容"}
+        return 200, {"pane": pane, "text": text}
 
     def send(self, tool, session_id, prompt):
         """POST /send entry point.  Returns (http_status, payload)."""
@@ -618,8 +803,8 @@ class Dashboard:
         except Exception:
             return None  # fall back to heuristics on failure
 
-    def _decorate(self, s, alive_map, now):
-        """Summary dict + store metadata + classified state."""
+    def _decorate(self, s, alive_map, now, git_cache=None):
+        """Summary dict + store metadata + classified state + git info."""
         meta = self.store.get(s.tool, s.id)
         seen_at = meta.get("seen_at")
         collapsed = bool(meta.get("collapsed"))
@@ -635,8 +820,24 @@ class Dashboard:
             alive, seen_at, now,
             unread_window_ms=int(self.unread_hours * 3600_000))
         d = s.summary_dict()
-        d.update({"state": state, "alive": alive, "seen_at": seen_at,
-                  "collapsed": collapsed, "pinned": pinned})
+        gi = None
+        if s.cwd:
+            if git_cache is not None and s.cwd in git_cache:
+                gi = git_cache[s.cwd]
+            else:
+                gi = worktree_mod.git_info(s.cwd)
+                if git_cache is not None:
+                    git_cache[s.cwd] = gi
+        d.update({
+            "state": state, "alive": alive, "seen_at": seen_at,
+            "collapsed": collapsed, "pinned": pinned,
+            "title": meta.get("title") or "",
+            "note": meta.get("note") or "",
+            "tags": list(meta.get("tags") or []),
+            "git_branch": (gi.get("branch") if gi and gi.get("is_git")
+                           else meta.get("worktree_branch") or None),
+            "is_worktree": bool(gi and gi.get("is_worktree")),
+        })
         return d
 
     def scan(self):
@@ -644,12 +845,22 @@ class Dashboard:
         sessions = self._summaries()
         alive_map = self._alive_map(sessions)
         now = self.now_fn()
+        git_cache = {}
         out = []
         for s in sessions:
-            d = self._decorate(s, alive_map, now)
+            d = self._decorate(s, alive_map, now, git_cache=git_cache)
             d["host"] = "local"
             d["project_path"] = self.mapper.root_for(s.cwd)
             d["ai_summary"] = self._ai_summary(s, d["state"])
+            # For sessions actively waiting on a permission request, report
+            # whether web approval is available (cheap: only checked for
+            # permission_request sessions).
+            if s.last_event_kind == "permission_request" and \
+                    self.controller is not None and not self.controller.disabled:
+                cv = self._control_view(s, d, alive_map, capture_approval=False)
+                d["can_approve"] = bool(cv.get("can_approve"))
+            else:
+                d["can_approve"] = False
             out.append(d)
         projects = build_projects(out, self.projects, host="local")
         if self.hub is not None and self.hub.enabled:
@@ -685,6 +896,7 @@ class Dashboard:
         if tool not in PARSERS:
             return 400, {"error": f"未知工具：{tool}"}
         self.store.set_full_access(tool, enabled)
+        self.notify_change()
         return 200, {"ok": True,
                      "full_access": self.store.get_settings()
                      ["full_access"]}
@@ -709,10 +921,12 @@ class Dashboard:
             # just this one.
             alive_map = self._alive_map(self._summaries())
             d = self._decorate(full, alive_map, self.now_fn())
+            d["project_path"] = self.mapper.root_for(full.cwd)
             d["turns"] = [t.to_dict() for t in full.turns]
             d["liveness"] = self.liveness_mode
             d["ai_summary"] = self._ai_summary(full, d["state"])
-            d["control"] = self._control_view(full, d, alive_map)
+            d["control"] = self._control_view(
+                full, d, alive_map, capture_approval=True)
             d["slash_commands"] = slash_mod.commands_for(tool)
             return d
         return None
@@ -799,6 +1013,56 @@ def make_handler(dashboard: Dashboard, token):
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_static(self, name):
+            if not SAFE_STATIC_RE.match(name):
+                self._send_json({"error": "not found"}, status=404)
+                return
+            ext = os.path.splitext(name)[1].lower()
+            ctype = STATIC_CONTENT_TYPES.get(ext)
+            if not ctype:
+                self._send_json({"error": "not found"}, status=404)
+                return
+            fpath = os.path.join(STATIC_DIR, name)
+            try:
+                with open(fpath, "rb") as f:
+                    body = f.read()
+            except OSError:
+                self._send_json({"error": "not found"}, status=404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_sse(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.close_connection = True
+            q, initial = dashboard.events.subscribe()
+            try:
+                if initial is not None:
+                    self.wfile.write(events_mod.format_sse("board", initial))
+                    self.wfile.flush()
+                while True:
+                    try:
+                        chunk = q.get(timeout=20.0)
+                    except queue.Empty:
+                        chunk = b": ping\n\n"
+                    if chunk is None:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                dashboard.events.unsubscribe(q)
+
         def _unauthorized(self):
             accept = self.headers.get("Accept") or ""
             if self.path.startswith("/api") or "text/html" not in accept:
@@ -863,6 +1127,12 @@ def make_handler(dashboard: Dashboard, token):
                 return
             if not self._authorize():
                 return
+            if path == "/api/events":
+                self._send_sse()
+                return
+            if len(parts) == 2 and parts[0] == "static":
+                self._send_static(parts[1])
+                return
             if path == "/api/hosts":
                 self._send_json(dashboard.hosts_info())
                 return
@@ -896,6 +1166,12 @@ def make_handler(dashboard: Dashboard, token):
                     parts[2], parts[4], parts[5])
                 self._send_json(payload, status=status)
                 return
+            if len(parts) == 7 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "sessions" and parts[6] == "pane":
+                status, payload = dashboard.host_session_pane(
+                    parts[2], parts[4], parts[5])
+                self._send_json(payload, status=status)
+                return
             if path == "/" or path == "/index.html":
                 try:
                     with open(os.path.join(STATIC_DIR, "index.html"),
@@ -908,6 +1184,10 @@ def make_handler(dashboard: Dashboard, token):
                 self._send_json(dashboard.scan())
                 return
             ref = self._session_ref(parts)
+            if ref and ref[2] == "pane":
+                status, payload = dashboard.pane_snapshot(ref[0], ref[1])
+                self._send_json(payload, status=status)
+                return
             if ref and ref[2] is None:
                 tool, sid, _ = ref
                 d = dashboard.full(tool, sid)
@@ -916,6 +1196,7 @@ def make_handler(dashboard: Dashboard, token):
                     return
                 # Opening a workflow marks the session seen.
                 dashboard.store.mark_seen(tool, sid, dashboard.now_fn())
+                dashboard.notify_change()
                 self._send_json(d)
                 return
             self._send_json({"error": "not found"}, status=404)
@@ -1012,32 +1293,16 @@ def make_handler(dashboard: Dashboard, token):
                 self._send_json(payload, status=status)
                 return
             ref = self._session_ref(parts)
-            if not ref or ref[2] not in ("seen", "collapse", "pin", "send"):
+            if not ref or ref[2] not in (
+                    "seen", "collapse", "pin", "send", "meta",
+                    "interrupt", "stop", "approve"):
                 self._send_json({"error": "not found"}, status=404)
                 return
             tool, sid, action = ref
-            value = True
-            body = {}
-            if raw:
-                try:
-                    body = json.loads(raw.decode("utf-8", "replace"))
-                    value = bool(body.get("value", True))
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    body = {}
-            if action == "send":
-                prompt = body.get("prompt") if isinstance(body, dict) else ""
-                status, payload = dashboard.send(tool, sid,
-                                                 prompt if isinstance(
-                                                     prompt, str) else "")
-                self._send_json(payload, status=status)
-                return
-            if action == "seen":
-                dashboard.store.mark_seen(tool, sid, dashboard.now_fn())
-            elif action == "collapse":
-                dashboard.store.set_collapsed(tool, sid, value)
-            elif action == "pin":
-                dashboard.store.set_pinned(tool, sid, value)
-            self._send_json({"ok": True})
+            body = _body()
+            status, payload = dashboard.host_session_post(
+                "local", tool, sid, action, body)
+            self._send_json(payload, status=status)
 
     return Handler
 
@@ -1046,4 +1311,14 @@ def build_server(host, port, dashboard, token):
     handler = make_handler(dashboard, token)
     httpd = ThreadingHTTPServer((host, port), handler)
     httpd.daemon_threads = True
+    orig_close = httpd.server_close
+
+    def _close():
+        try:
+            if getattr(dashboard, "events", None) is not None:
+                dashboard.events.close()
+        finally:
+            orig_close()
+
+    httpd.server_close = _close
     return httpd

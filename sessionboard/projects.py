@@ -27,6 +27,8 @@ import os
 import tempfile
 import threading
 
+from . import worktree as worktree_mod
+
 MAX_PATH_CHARS = 1024
 MAX_NAME_CHARS = 80
 
@@ -179,8 +181,13 @@ class ProjectMapper:
         for _ in range(64):
             if cur in (os.path.sep, self.home):
                 break
-            if self._exists(os.path.join(cur, ".git")):
-                found = cur
+            dot_git = os.path.join(cur, ".git")
+            if self._exists(dot_git):
+                # If this is a linked git worktree (.git file pointing to
+                # <main>/.git/worktrees/<name>), map it back to main_root so
+                # parallel worktree sessions group under the same Project!
+                _, main_root, is_wt = worktree_mod._resolve_git_entry(dot_git)
+                found = main_root if (is_wt and main_root) else cur
                 break
             parent = os.path.dirname(cur)
             if parent == cur:
@@ -207,7 +214,14 @@ class ProjectMapper:
         if self._isdir(path):
             g = self._git_root(path)
             if g:
-                return g
+                # Re-check saved projects against the resolved main repo root
+                # (e.g. a worktree stored under ~/.sessionboard/worktrees/
+                # belonging to a saved project).
+                for p in (self.store.paths() if self.store else []):
+                    if g == p or g.startswith(p.rstrip("/") + "/"):
+                        if best is None or len(p) > len(best):
+                            best = p
+                return best or g
         return path
 
 
@@ -216,23 +230,26 @@ def build_projects(sessions, store, host="local", exists=None):
     sessions (dicts carrying project_path/state/updated_at)."""
     exists = exists or os.path.isdir
     by_path = {}
+
+    def _mk_entry(p, name, saved, latest):
+        ex = bool(exists(p))
+        gi = worktree_mod.git_info(p) if ex else {"is_git": False, "branch": None}
+        return {"host": host, "path": p, "name": name, "saved": saved,
+                "exists": ex, "is_git": bool(gi.get("is_git")),
+                "git_branch": gi.get("branch"),
+                "session_count": 0, "active_count": 0, "latest": latest}
+
     for e in (store.list() if store else []):
-        by_path[e["path"]] = {"host": host, "path": e["path"],
-                              "name": e["name"], "saved": True,
-                              "exists": bool(exists(e["path"])),
-                              "session_count": 0, "active_count": 0,
-                              "latest": e.get("created_at") or 0}
+        by_path[e["path"]] = _mk_entry(
+            e["path"], e["name"], True, e.get("created_at") or 0)
     for s in sessions:
         p = s.get("project_path")
         if not p:
             continue
         pr = by_path.get(p)
         if pr is None:
-            pr = by_path[p] = {"host": host, "path": p,
-                               "name": os.path.basename(p.rstrip("/")) or p,
-                               "saved": False, "exists": bool(exists(p)),
-                               "session_count": 0, "active_count": 0,
-                               "latest": 0}
+            pr = by_path[p] = _mk_entry(
+                p, os.path.basename(p.rstrip("/")) or p, False, 0)
         pr["session_count"] += 1
         if s.get("state") != "history" or s.get("pinned"):
             pr["active_count"] += 1

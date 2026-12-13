@@ -37,6 +37,8 @@ import subprocess
 import threading
 import time
 
+from . import worktree as worktree_mod
+
 TOOLS = ("claude", "codex", "kimi")
 TOOL_LABELS = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code"}
 LAUNCH_FA_ARGS = {"claude": ["--dangerously-skip-permissions"],
@@ -113,10 +115,11 @@ class Launcher:
     def __init__(self, disabled_reason=None, bins=None, which=None,
                  runner=None, clock=None, sleeper=None, spawn_thread=None,
                  full_access_enabled=True, ready_max_s=READY_MAX_S,
-                 enter_delay=0.5, wall_clock=None):
+                 enter_delay=0.5, wall_clock=None, state_dir=None):
         self.disabled_reason = disabled_reason  # None = enabled
         self.bins = dict(bins or {})
         self.full_access_enabled = full_access_enabled
+        self.state_dir = state_dir or os.path.expanduser("~/.sessionboard")
         self._which = which or shutil.which
         self._run = runner or _default_runner
         self._clock = clock or time.monotonic
@@ -162,7 +165,8 @@ class Launcher:
 
     # ---------------------------------------------------------------- launch
 
-    def launch(self, tool, cwd, full_access=False, prompt=""):
+    def launch(self, tool, cwd, full_access=False, prompt="",
+               worktree=False, branch=None, title=None):
         """Start the agent; returns the launch record (dict copy)."""
         if self.disabled_reason:
             raise LaunchError(self.disabled_reason)
@@ -179,10 +183,24 @@ class Launcher:
         if not os.path.isdir(cwd):
             raise LaunchError(f"目录不存在：{cwd}")
         prompt = (prompt or "").strip()
+        project_path = os.path.realpath(cwd)
+        launch_cwd = project_path
+        wt_branch = None
+        if worktree:
+            try:
+                wt = worktree_mod.create_worktree(
+                    project_path, tool=tool, branch=branch,
+                    base_dir=worktree_mod.default_worktrees_root(
+                        self.state_dir),
+                    runner=self._run, which=self._which)
+            except worktree_mod.WorktreeError as e:
+                raise LaunchError(str(e))
+            launch_cwd = wt["path"]
+            wt_branch = wt["branch"]
         lid = secrets.token_hex(4)
         name = f"sb-{tool}-{lid[:6]}"
         cmd = agent_argv(tool, binary, full_access, prompt)
-        argv = tmux_argv(tmux, name, cwd, cmd)
+        argv = tmux_argv(tmux, name, launch_cwd, cmd)
         started = self._wall()
         try:
             res = self._run(argv)
@@ -200,7 +218,13 @@ class Launcher:
             except ValueError:
                 pane_pid = None
             pane_id = parts[1]
-        rec = {"id": lid, "tool": tool, "cwd": cwd, "tmux": name,
+        rec = {"id": lid, "tool": tool, "cwd": launch_cwd,
+               "project_path": project_path,
+               "worktree": bool(worktree), "worktree_branch": wt_branch,
+               "title": (" ".join(str(title).split())[:80]
+                         if isinstance(title, str) and title.strip()
+                         else None),
+               "tmux": name,
                "pane_pid": pane_pid, "pane": pane_id or name,
                "full_access": bool(full_access), "started_at": started,
                "t0": self._clock(), "t_wait": self._clock(),
@@ -349,7 +373,8 @@ class Launcher:
     @staticmethod
     def public(rec):
         return {k: rec.get(k) for k in
-                ("id", "tool", "cwd", "tmux", "pane", "full_access",
+                ("id", "tool", "cwd", "project_path", "worktree",
+                 "worktree_branch", "title", "tmux", "pane", "full_access",
                  "started_at", "status", "prompt_pending", "prompt_sent",
                  "session_id", "error", "attach", "attention")}
 

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sessionboard</title>
+<link rel="stylesheet" href="/static/workbench.css">
 <style>
 :root{
   --bg:#0f1115;
@@ -560,11 +561,16 @@ body.sb-collapsed #sidebar{display:none}
   <button id="sb-toggle" title="Toggle history sidebar">☰</button>
   <h1>session<span class="dot">board</span></h1>
   <span class="badge liveness" id="liveness">—</span>
+  <span class="badge sse" id="sse-badge" title="实时推送状态">◌ 轮询</span>
   <div id="chips"></div>
+  <button id="split-btn" title="双栏分屏工作台">◫ 分屏</button>
+  <button id="notif-btn" title="桌面提醒（等待/审批/完成）">🔔</button>
   <button id="newproj-btn" title="新建 Project（一个工作目录）">＋ Project</button>
   <button id="hosts-btn" title="主机管理">主机</button>
   <span id="updated">not yet updated</span>
 </header>
+
+<nav id="tabbar" hidden></nav>
 
 <div id="connbanner" hidden>connection lost — retrying…</div>
 
@@ -572,17 +578,19 @@ body.sb-collapsed #sidebar{display:none}
   <aside id="sidebar">
     <div class="sb-head">
       <div class="sb-title"><span>Projects</span><span id="sb-count">0</span></div>
-      <input id="sb-search" type="text" placeholder="搜索 project 或 prompt…" autocomplete="off">
+      <input id="sb-search" type="text" placeholder="搜索 project、标题、标签或分支…" autocomplete="off">
       <button class="sb-newproj" id="sb-newproj">＋ 新建 Project</button>
     </div>
     <div id="sb-list"></div>
   </aside>
   <main id="main">
     <div id="host-filters" hidden></div>
+    <div id="inbox" hidden></div>
     <div id="board"></div>
     <div id="detail" hidden></div>
     <div id="launchview" hidden></div>
   </main>
+  <section id="split-pane" hidden></section>
 </div>
 
 <div id="hosts-panel" hidden></div>
@@ -844,13 +852,17 @@ async function apiPost(path, body){
 async function loadBoard(){
   try{
     const d = await apiGet('/api/sessions');
-    serverOffset = (d.now || Date.now()) - Date.now();
-    board = d;
-    lastPollAt = Date.now();
-    renderHeader();
-    renderBoard();
-    renderSidebar();
-    if (hostsOpen && hostsPanelUI) renderHostList();
+    if (typeof wbApplyBoard === 'function'){
+      wbApplyBoard(d, []);
+    } else {
+      serverOffset = (d.now || Date.now()) - Date.now();
+      board = d;
+      lastPollAt = Date.now();
+      renderHeader();
+      renderBoard();
+      renderSidebar();
+      if (hostsOpen && hostsPanelUI) renderHostList();
+    }
   }catch(e){
     if (e.message !== 'unauthorized') connLost();
   }
@@ -1055,6 +1067,8 @@ function makeCard(s){
     bottom.appendChild(col);
     card.appendChild(bottom);
 
+    if (typeof wbEnhanceCard === 'function') wbEnhanceCard(card, s, top, bottom);
+
     card.addEventListener('click', () => { location.hash = sessionPath(s); });
     return card;
 }
@@ -1120,9 +1134,10 @@ function sbSessionItem(s){
   const item = el('div', 'sb-item');
   item.appendChild(toolBadge(s.tool));
   const body = el('div', 'si-body');
-  body.appendChild(el('div', 'si-prompt', s.first_prompt || '—'));
+  body.appendChild(el('div', 'si-prompt', (s.title && s.title.trim()) || s.first_prompt || '—'));
   const meta = el('div', 'si-meta');
   meta.appendChild(hostChip(s.host));
+  if (s.git_branch && s.is_worktree) meta.appendChild(el('span', 'git-badge wt', '⎇ ' + s.git_branch));
   meta.appendChild(el('span', null, rel(s.updated_at)));
   const pin = el('button', 'pin-btn', '↑ pin');
   pin.title = 'Pin back to canvas';
@@ -1150,10 +1165,15 @@ function renderSidebar(){
   let shown = 0;
   all.forEach(g => {
     const nameHit = !q || (g.name || '').toLowerCase().includes(q) || (g.path || '').toLowerCase().includes(q);
-    const hist = q && !nameHit
-      ? g.hist.filter(s => (s.first_prompt || '').toLowerCase().includes(q))
-      : g.hist;
-    if (q && !nameHit && !hist.length) return;
+    const matchSess = s =>
+      (s.first_prompt || '').toLowerCase().includes(q) ||
+      (s.title || '').toLowerCase().includes(q) ||
+      (s.note || '').toLowerCase().includes(q) ||
+      (s.git_branch || '').toLowerCase().includes(q) ||
+      (s.tags || []).some(t => t.toLowerCase().includes(q));
+    const hist = q && !nameHit ? g.hist.filter(matchSess) : g.hist;
+    const actHit = q && !nameHit && g.active.some(matchSess);
+    if (q && !nameHit && !hist.length && !actHit) return;
     shown++;
     const wrap = el('div', 'sb-proj');
     const head = el('div', 'sb-phead');
@@ -1624,11 +1644,26 @@ function renderDetail(){
   const title = el('div', 'detail-title');
   title.appendChild(toolBadge(d.tool));
   title.appendChild(hostChip(d.host || route.host));
-  title.appendChild(el('span', 'proj', d.project || d.cwd || '(unknown project)'));
+  title.appendChild(el('span', 'proj', (d.title && d.title.trim()) || d.project || d.cwd || '(unknown project)'));
+  if (typeof makeGitBadge === 'function'){
+    const gb = makeGitBadge(d);
+    if (gb) title.appendChild(gb);
+  }
   title.appendChild(statusPill(d.state));
   title.appendChild(el('span', 'sid', shortId(d.id)));
   head.appendChild(title);
+  if (typeof renderLifecycleActions === 'function'){
+    head.appendChild(renderLifecycleActions(d, d.host || route.host, loadDetail, true));
+  }
   root.appendChild(head);
+
+  if (typeof makeTagRow === 'function'){
+    const tr = makeTagRow(d.tags);
+    if (tr){ tr.style.marginBottom = '8px'; root.appendChild(tr); }
+  }
+  if (d.note){
+    root.appendChild(el('div', 'note-banner', d.note));
+  }
 
   // compact info header (was the chart view's summary panel)
   const sum = el('div', 'summary compact');
@@ -1739,6 +1774,11 @@ function renderDetail(){
                         : '已发送，等待 agent…'));
   }
   root.appendChild(tl);
+
+  if (typeof renderApprovalBox === 'function'){
+    const abox = renderApprovalBox(d, d.host || route.host, loadDetail);
+    if (abox) root.appendChild(abox);
+  }
 
   // persistent input nodes so the 3s poll doesn't eat keystrokes
   if (!chatUI || chatUI.key !== sessionKey) chatUI = buildChatUI(sessionKey);
@@ -2198,6 +2238,26 @@ function openNewSession(host, path, name){
   const opts = el('div', 'agent-opts');
   opts.appendChild(el('div', 'mhint', '正在检测可用的 agent…'));
   body.appendChild(field('Agent', opts));
+  const titleI = textInput('例如：修复鉴权竞态 / 写单测（可选）', '');
+  body.appendChild(field('任务标题（可选）', titleI));
+  const projObj = ((board && board.projects) || []).find(
+    p => (p.host || 'local') === (host || 'local') && p.path === path
+  );
+  const isGitProj = !!(projObj && projObj.is_git);
+  const wt = checkBox('独立 Git Worktree 隔离（推荐：多 agent 并行改同一项目不冲突）', false);
+  const wtBranchI = textInput('留空自动生成 sb/<agent>-xxxxxx，例如 feat/auth-fix', '');
+  const wtBranchRow = el('div', 'wt-branch-row');
+  wtBranchRow.appendChild(el('div', 'mlabel', '新分支名（可选）'));
+  wtBranchRow.appendChild(wtBranchI);
+  wtBranchRow.hidden = true;
+  if (isGitProj){
+    const wtBox = el('div', 'wt-box');
+    wtBox.appendChild(wt.label);
+    wtBox.appendChild(el('div', 'mhint', '会在 ~/.sessionboard/worktrees/ 下创建隔离工作区，并自动归组到当前 Project 下'));
+    wtBox.appendChild(wtBranchRow);
+    wt.box.addEventListener('change', () => { wtBranchRow.hidden = !wt.box.checked; });
+    body.appendChild(wtBox);
+  }
   const fa = checkBox('完全权限（Full access）', false);
   const faHint = el('div', 'mhint');
   const faWarn = el('div', 'mwarn', '⚠ 跳过权限确认：agent 可以不经批准直接执行命令、修改文件');
@@ -2285,7 +2345,10 @@ function openNewSession(host, path, name){
     err.textContent = '';
     ok.disabled = true; ok.textContent = '启动中…';
     const r = await apiPostStatus(hostApi(host, 'launch'),
-      {tool: sel, path, full_access: !!fa.box.checked, prompt: promptT.value});
+      {tool: sel, path, full_access: !!fa.box.checked, prompt: promptT.value,
+       title: titleI.value.trim() || undefined,
+       worktree: isGitProj && !!wt.box.checked,
+       branch: (isGitProj && wt.box.checked && wtBranchI.value.trim()) ? wtBranchI.value.trim() : undefined});
     ok.textContent = '启动';
     if (r.status === 200 && r.data.ok && r.data.launch){
       const l = r.data.launch;
@@ -2327,6 +2390,8 @@ function renderLaunch(){
     const r1 = el('div', 'lc-row');
     r1.appendChild(document.createTextNode('Project：' + ((lc && lc.name) ? lc.name + ' · ' : '') + d.cwd));
     card.appendChild(r1);
+    if (d.title) card.appendChild(el('div', 'lc-row', '任务标题：' + d.title));
+    if (d.worktree_branch) card.appendChild(el('div', 'lc-row', 'Git Worktree 分支：⎇ ' + d.worktree_branch));
     const r2 = el('div', 'lc-row');
     r2.appendChild(document.createTextNode('tmux 会话：' + d.tmux + ' · 在终端查看 '));
     r2.appendChild(el('code', null, d.attach));
@@ -2429,6 +2494,7 @@ function updateRoute(){
   }
   $('board').hidden = route.view !== 'board';
   $('host-filters').hidden = route.view !== 'board';
+  if ($('inbox')) $('inbox').hidden = route.view !== 'board';
   $('detail').hidden = route.view !== 'detail';
   $('launchview').hidden = route.view !== 'launch';
   if (route.view === 'launch'){
@@ -2437,6 +2503,12 @@ function updateRoute(){
     pollLaunch();
   }else if (route.view === 'detail'){
     const key = sessionKeyOf(route.host, route.tool, route.id);
+    if (typeof registerTab === 'function'){
+      const found = typeof findBoardSession === 'function'
+        ? findBoardSession(route.host, route.tool, route.id) : null;
+      registerTab(route.host, route.tool, route.id,
+        found ? sessionDisplayName(found) : ('#' + shortId(route.id)));
+    }
     if (seenSentFor !== key){
       seenSentFor = key;
       apiPost(sessionApi(route.host, route.tool, route.id, 'seen'), {});
@@ -2447,7 +2519,9 @@ function updateRoute(){
     loadDetail();
   }else{
     hideNewMsg();
+    if (typeof renderInbox === 'function') renderInbox();
     renderBoard();
+    if (typeof renderTabBar === 'function') renderTabBar();
   }
 }
 
@@ -2466,13 +2540,21 @@ $('main').addEventListener('scroll', () => {
 
 updateRoute();
 loadBoard();
+let pollTick = 0;
 setInterval(() => {
-  loadBoard();
-  if (route.view === 'detail') loadDetail();
+  pollTick++;
+  const live = (typeof sseConnected !== 'undefined' && sseConnected);
+  // With SSE connected, do only a light 15s safety resync; otherwise 3s poll.
+  if (!live || pollTick % 5 === 0){
+    loadBoard();
+    if (route.view === 'detail') loadDetail();
+    if (typeof splitOpen !== 'undefined' && splitOpen && splitTarget) loadSplit();
+  }
 }, 3000);
 setInterval(() => { if (route.view === 'launch') pollLaunch(); }, 1000);
 $('newproj-btn').addEventListener('click', ev => { ev.stopPropagation(); openNewProject(); });
 $('sb-newproj').addEventListener('click', ev => { ev.stopPropagation(); openNewProject(); });
 </script>
+<script src="/static/workbench.js"></script>
 </body>
 </html>

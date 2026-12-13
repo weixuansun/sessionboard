@@ -13,6 +13,33 @@ import tempfile
 import threading
 
 
+MAX_TITLE_CHARS = 80
+MAX_NOTE_CHARS = 400
+MAX_TAGS = 8
+MAX_TAG_CHARS = 24
+
+
+def clean_tags(tags) -> list[str]:
+    if not isinstance(tags, list):
+        return []
+    out = []
+    seen = set()
+    for t in tags:
+        if not isinstance(t, str):
+            continue
+        s = " ".join(t.split())[:MAX_TAG_CHARS]
+        if not s:
+            continue
+        low = s.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(s)
+        if len(out) >= MAX_TAGS:
+            break
+    return out
+
+
 class StateStore:
     def __init__(self, path: str):
         self.path = os.path.expanduser(path)
@@ -78,6 +105,34 @@ class StateStore:
             self.update(tool, session_id, pinned=True, collapsed=False)
         else:
             self.update(tool, session_id, pinned=False)
+
+    def set_meta(self, tool: str, session_id: str, title=None, note=None,
+                 tags=None) -> dict:
+        """Update user-defined title / note / tags for a session.
+        Omitted (None) fields are left untouched; empty string clears."""
+        fields = {}
+        if title is not None:
+            t = " ".join(str(title).split())[:MAX_TITLE_CHARS]
+            fields["title"] = t
+        if note is not None:
+            n = str(note).strip()[:MAX_NOTE_CHARS]
+            fields["note"] = n
+        if tags is not None:
+            fields["tags"] = clean_tags(tags)
+        if fields:
+            self.update(tool, session_id, **fields)
+        entry = self.get(tool, session_id)
+        return {
+            "title": entry.get("title") or "",
+            "note": entry.get("note") or "",
+            "tags": list(entry.get("tags") or []),
+        }
+
+    def set_launch_meta(self, tool: str, session_id: str, **fields):
+        """Record launcher-provided metadata (tmux name/pane, worktree info)."""
+        clean = {k: v for k, v in fields.items() if v is not None}
+        if clean:
+            self.update(tool, session_id, **clean)
 
     # -- global settings ------------------------------------------------
 
