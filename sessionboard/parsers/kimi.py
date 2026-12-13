@@ -17,6 +17,8 @@ Layout (learned from the real ~/.kimi-code directory):
             content.part {part:{type:"text"|"think", text|think}}
           turn.ended {turnId, reason}
           permission.* (other than permission.set_mode) -> approval request
+          interaction.request {kind:"approval", request:{action,...}}
+            (kimi >= 2.10) -> approval request
           subagent.spawned {subagentId, parentToolCallId, description}
           subagent.completed {subagentId, resultSummary}
           task.started/task.terminated {info:{kind:"process", command, ...}}
@@ -144,6 +146,19 @@ def _classify_event(e):
     if isinstance(t, str) and t.startswith("permission.") and \
             t != "permission.set_mode":
         return ts, "permission_request", "waiting for approval"
+    if t == "interaction.request":
+        # kimi >= 2.10: {"type":"interaction.request","kind":"approval",
+        #   "request":{"toolName","action":"Running: sleep 20",...}}
+        # (observed live in a tmux TUI session waiting on "Run this
+        # command?").  Other kinds (questions) also park on the user.
+        req = e.get("request") or {}
+        if e.get("kind") == "approval":
+            act = truncate(str(req.get("action") or req.get("toolName")
+                               or ""), 60)
+            return ts, "permission_request", \
+                ("waiting for approval: " + act) if act else \
+                "waiting for approval"
+        return ts, "permission_request", "waiting for your answer"
     return None
 
 

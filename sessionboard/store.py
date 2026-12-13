@@ -17,7 +17,7 @@ class StateStore:
     def __init__(self, path: str):
         self.path = os.path.expanduser(path)
         self._lock = threading.Lock()
-        self._data = {"sessions": {}}
+        self._data = {"sessions": {}, "settings": {}}
         self._load()
 
     def _load(self):
@@ -26,6 +26,8 @@ class StateStore:
                 data = json.load(f)
             if isinstance(data, dict) and isinstance(
                     data.get("sessions"), dict):
+                if not isinstance(data.get("settings"), dict):
+                    data["settings"] = {}
                 self._data = data
         except FileNotFoundError:
             pass
@@ -76,3 +78,19 @@ class StateStore:
             self.update(tool, session_id, pinned=True, collapsed=False)
         else:
             self.update(tool, session_id, pinned=False)
+
+    # -- global settings ------------------------------------------------
+
+    def get_settings(self) -> dict:
+        with self._lock:
+            fa = self._data["settings"].get("full_access") or {}
+            return {"full_access": {t: bool(v) for t, v in fa.items()}}
+
+    def is_full_access(self, tool: str) -> bool:
+        return self.get_settings()["full_access"].get(tool, False)
+
+    def set_full_access(self, tool: str, enabled: bool):
+        with self._lock:
+            fa = self._data["settings"].setdefault("full_access", {})
+            fa[tool] = bool(enabled)
+            self._save()

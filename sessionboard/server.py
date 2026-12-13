@@ -30,12 +30,16 @@ from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 from . import classify as classify_mod
 from . import liveness as liveness_mod
+from . import slash as slash_mod
 from . import summarizer as summarizer_mod
+from .control import ControlError
 from .parsers import claude, codex, kimi
 
 PARSERS = {"claude": claude, "codex": codex, "kimi": kimi}
 
 ACTIVE_STATES = ("running", "waiting", "idle", "done_unread")
+
+MAX_PROMPT_CHARS = 8000
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "static")
@@ -86,13 +90,14 @@ class Dashboard:
     """Scans session roots, caches summaries, applies liveness + state."""
 
     def __init__(self, roots: dict, store, liveness=None, now_fn=None,
-                 unread_hours=24.0, summarizer=None):
+                 unread_hours=24.0, summarizer=None, controller=None):
         self.roots = roots            # tool -> root dir
         self.store = store
         self.liveness = liveness      # Liveness or None (heuristic mode)
         self.now_fn = now_fn or (lambda: int(time.time() * 1000))
         self.unread_hours = float(unread_hours)
         self.summarizer = summarizer  # Summarizer (possibly disabled)
+        self.controller = controller  # Controller (possibly disabled) or None
         self._cache = {}              # path -> (mtime, size, Session)
         self._full_cache = {}         # path -> (mtime, size, Session+turns)
         self._lock = threading.Lock()
@@ -187,13 +192,63 @@ class Dashboard:
         sm.consider(s.tool, s.id, step_key, excerpt)
         return sm.view(s.tool, s.id, step_key)
 
+    def _control_view(self, s, d, alive_map):
+        """The 'control' object for the detail endpoint."""
+        if self.controller is None:
+            return {"enabled": False, "channel": "disabled",
+                    "can_send": False, "reason": "只读模式 (--no-send)",
+                    "mode": None, "pane": None}
+        proc = alive_map.get((s.tool, s.id)) if alive_map else None
+        return self.controller.status(
+            s.tool, s.id, state=d["state"],
+            last_event_kind=s.last_event_kind,
+            alive=None if alive_map is None else proc is not None,
+            pid=proc.pid if proc else None, cwd=s.cwd)
+
+    def send(self, tool, session_id, prompt):
+        """POST /send entry point.  Returns (http_status, payload)."""
+        if self.controller is None or self.controller.disabled:
+            return 403, {"error": "只读模式 (--no-send)"}
+        prompt = (prompt or "").strip()
+        if not prompt:
+            return 400, {"error": "空消息"}
+        if len(prompt) > MAX_PROMPT_CHARS:
+            return 400, {"error": f"消息太长（最多 {MAX_PROMPT_CHARS} 字符）"}
+        parser = PARSERS.get(tool)
+        if parser is None:
+            return 404, {"error": "not found"}
+        for path in parser.discover(self.roots.get(tool, "")) or []:
+            s = self._summary(tool, path)
+            if s is None or s.id != session_id:
+                continue
+            alive_map = self._alive_map(self._summaries())
+            d = self._decorate(s, alive_map, self.now_fn())
+            cv = self._control_view(s, d, alive_map)
+            if not cv["can_send"]:
+                return 409, {"error": cv.get("reason") or "现在不能发送"}
+            # Slash commands are TUI controls: refuse known non-headless
+            # commands on the headless resume channel.
+            if cv["channel"] == "resume" and prompt.startswith("/"):
+                cmd = slash_mod.find(tool, prompt.split()[0])
+                if cmd is not None and not cmd["headless"]:
+                    return 400, {"error": "该命令仅 tmux 会话可用"}
+            try:
+                res = self.controller.send(tool, session_id, prompt, cv,
+                                           s.cwd)
+            except ControlError as e:
+                return 409, {"error": str(e)}
+            except Exception:
+                return 500, {"error": "发送失败"}
+            return 200, {"ok": True, **res}
+        return 404, {"error": "not found"}
+
     def _alive_map(self, sessions):
-        """Set of (tool, id) with a live process, or None in heuristic
+        """Map (tool, id) -> Proc for live sessions, or None in heuristic
         mode / on scanner failure."""
         if self.liveness_mode != "ps":
             return None
         try:
-            return self.liveness.alive_ids(sessions)
+            return self.liveness.process_map(sessions)
         except Exception:
             return None  # fall back to heuristics on failure
 
@@ -229,11 +284,32 @@ class Dashboard:
             d["ai_summary"] = self._ai_summary(s, d["state"])
             out.append(d)
         sm = self.summarizer
+        ctl = self.controller
+        send_enabled = bool(ctl and not ctl.disabled)
+        fa_allowed = bool(send_enabled and ctl.full_access_enabled)
+        fa = {t: bool(fa_allowed and self.store.is_full_access(t))
+              for t in PARSERS}
         return {"liveness": self.liveness_mode, "now": now,
                 "unread_hours": self.unread_hours,
                 "summary": {"enabled": bool(sm and sm.enabled),
                             "model": sm.model if sm and sm.enabled else None},
+                "control_settings": {"full_access": fa,
+                                     "full_access_allowed": fa_allowed,
+                                     "send_enabled": send_enabled},
                 "sessions": out}
+
+    def set_full_access(self, tool, enabled):
+        """POST /api/settings/full-access.  Returns (http_status, payload)."""
+        ctl = self.controller
+        if ctl is None or ctl.disabled or not ctl.full_access_enabled:
+            return 403, {"error": "完全权限开关已禁用 "
+                                  "(--no-send / --no-full-access)"}
+        if tool not in PARSERS:
+            return 400, {"error": f"未知工具：{tool}"}
+        self.store.set_full_access(tool, enabled)
+        return 200, {"ok": True,
+                     "full_access": self.store.get_settings()
+                     ["full_access"]}
 
     def full(self, tool, session_id):
         """Full workflow for one session (state included), or None."""
@@ -258,6 +334,8 @@ class Dashboard:
             d["turns"] = [t.to_dict() for t in full.turns]
             d["liveness"] = self.liveness_mode
             d["ai_summary"] = self._ai_summary(full, d["state"])
+            d["control"] = self._control_view(full, d, alive_map)
+            d["slash_commands"] = slash_mod.commands_for(tool)
             return d
         return None
 
@@ -430,18 +508,40 @@ def make_handler(dashboard: Dashboard, token):
             if not same_origin_ok(self):
                 self._send_json({"error": "forbidden origin"}, status=403)
                 return
-            ref = self._session_ref(self._route()[1])
-            if not ref or ref[2] not in ("seen", "collapse", "pin"):
+            path, parts = self._route()
+            if path == "/api/settings/full-access":
+                try:
+                    body = json.loads(raw.decode("utf-8", "replace")) \
+                        if raw else {}
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    body = {}
+                tool = body.get("tool") if isinstance(body, dict) else None
+                enabled = bool(body.get("enabled")) \
+                    if isinstance(body, dict) else False
+                status, payload = dashboard.set_full_access(
+                    tool if isinstance(tool, str) else "", enabled)
+                self._send_json(payload, status=status)
+                return
+            ref = self._session_ref(parts)
+            if not ref or ref[2] not in ("seen", "collapse", "pin", "send"):
                 self._send_json({"error": "not found"}, status=404)
                 return
             tool, sid, action = ref
             value = True
+            body = {}
             if raw:
                 try:
                     body = json.loads(raw.decode("utf-8", "replace"))
                     value = bool(body.get("value", True))
                 except (json.JSONDecodeError, UnicodeDecodeError):
-                    pass
+                    body = {}
+            if action == "send":
+                prompt = body.get("prompt") if isinstance(body, dict) else ""
+                status, payload = dashboard.send(tool, sid,
+                                                 prompt if isinstance(
+                                                     prompt, str) else "")
+                self._send_json(payload, status=status)
+                return
             if action == "seen":
                 dashboard.store.mark_seen(tool, sid, dashboard.now_fn())
             elif action == "collapse":

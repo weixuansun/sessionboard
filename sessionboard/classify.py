@@ -91,6 +91,10 @@ def classify(session, alive, seen_at, now,
         return dead_state()
 
     if alive:
+        # An approval request is unambiguous: the agent is blocked on the
+        # user right now, even if it was written a second ago.
+        if kind == "permission_request":
+            return WAITING
         if recent:
             return RUNNING
         if endish:

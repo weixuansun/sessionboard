@@ -164,3 +164,14 @@ def test_kimi_updated_from_state():
     s = kimi.parse_summary(KIMI_LIVE)
     assert s.updated_at == BASE_MS
     assert s.last_event_kind == "assistant_turn_end"
+
+
+def test_kimi_interaction_request_is_permission_request():
+    from sessionboard.parsers.kimi import _classify_event
+    e = {"type": "interaction.request", "kind": "approval", "time": 5,
+         "request": {"toolName": "Bash", "action": "Running: sleep 20"}}
+    ts, kind, action = _classify_event(e)
+    assert (ts, kind) == (5, "permission_request")
+    assert "sleep 20" in action
+    q = {"type": "interaction.request", "kind": "question", "time": 6}
+    assert _classify_event(q)[1] == "permission_request"

@@ -165,8 +165,8 @@ class Liveness:
         self._cache_at = now
         return list(procs)
 
-    def alive_ids(self, sessions) -> set:
-        """Return the set of session ids (per tool) with a live process.
+    def process_map(self, sessions) -> dict:
+        """Map (tool, session_id) -> Proc for sessions with a live process.
 
         sessions: iterable of objects/dicts with .tool/.id/.cwd/.updated_at.
         """
@@ -174,7 +174,7 @@ class Liveness:
             return s.get(k) if isinstance(s, dict) else getattr(s, k)
 
         procs = self.processes()
-        alive = set()
+        alive = {}
         unmatched_procs = []
 
         # Pass 1: exact match on session id in the command line.
@@ -189,7 +189,7 @@ class Liveness:
                     hit = s
                     break
             if hit is not None:
-                alive.add((p.tool, str(get(hit, "id"))))
+                alive[(p.tool, str(get(hit, "id")))] = p
             else:
                 unmatched_procs.append(p)
 
@@ -203,5 +203,9 @@ class Liveness:
             if not candidates:
                 continue
             best = max(candidates, key=lambda s: get(s, "updated_at") or 0)
-            alive.add((p.tool, str(get(best, "id"))))
+            alive[(p.tool, str(get(best, "id")))] = p
         return alive
+
+    def alive_ids(self, sessions) -> set:
+        """Return the set of (tool, session_id) with a live process."""
+        return set(self.process_map(sessions))

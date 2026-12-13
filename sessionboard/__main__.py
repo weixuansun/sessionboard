@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import socket
 import sys
 import time
 
+from .control import Controller
 from .liveness import Liveness
 from .server import Dashboard, build_server, load_or_create_token
 from .store import StateStore
@@ -105,6 +107,21 @@ def main(argv=None):
     p.add_argument("--summary-min-interval", type=float, default=60.0,
                    help="min seconds between summary calls per session "
                         "(default 60)")
+    p.add_argument("--no-send", action="store_true",
+                   help="read-only mode: disable chat control entirely")
+    p.add_argument("--no-full-access", action="store_true",
+                   help="disable the full-access toggle entirely")
+    p.add_argument("--resume-claude-args", default=None,
+                   help="custom args for headless claude resume "
+                        "(shlex-split; default: --permission-mode default)")
+    p.add_argument("--resume-codex-args", default=None,
+                   help="custom args for headless codex resume "
+                        "(shlex-split; default: none = read-only sandbox)")
+    p.add_argument("--resume-kimi-args", default=None,
+                   help="custom args for headless kimi resume (shlex-split)")
+    p.add_argument("--claude-bin", default="claude")
+    p.add_argument("--codex-bin", default="codex")
+    p.add_argument("--kimi-bin", default="kimi")
     args = p.parse_args(argv)
 
     if args.demo:
@@ -144,13 +161,28 @@ def main(argv=None):
         concurrency=args.summary_concurrency,
         min_interval_s=args.summary_min_interval)
 
+    custom_args = {}
+    for tool, raw in (("claude", args.resume_claude_args),
+                      ("codex", args.resume_codex_args),
+                      ("kimi", args.resume_kimi_args)):
+        if raw is not None:
+            custom_args[tool] = shlex.split(raw)
+    controller = Controller(
+        disabled=args.no_send,
+        bins={"claude": args.claude_bin, "codex": args.codex_bin,
+              "kimi": args.kimi_bin},
+        resume_args=custom_args,
+        state_dir=os.path.dirname(store.path),
+        full_access_getter=store.is_full_access,
+        full_access_enabled=not args.no_full_access)
+
     now_fn = None
     if args.now is not None:
         fixed = args.now
         now_fn = lambda: fixed
     dashboard = Dashboard(roots, store, liveness=liveness, now_fn=now_fn,
                           unread_hours=args.unread_hours,
-                          summarizer=summarizer)
+                          summarizer=summarizer, controller=controller)
 
     if args.demo and args.now is None:
         # Demo mode: pretend "now" is just after the latest fixture event,
@@ -182,6 +214,13 @@ def main(argv=None):
     else:
         print("  AI summaries: disabled (no DEEPSEEK_API_KEY / --no-summary)",
               flush=True)
+    if controller.disabled:
+        print("  chat control: disabled (--no-send, read-only)", flush=True)
+    else:
+        fa = "off (--no-full-access)" if args.no_full_access else \
+            "toggle available"
+        print(f"  chat control: enabled (tmux / headless resume; "
+              f"full-access {fa})", flush=True)
     print(f"  local:   http://127.0.0.1:{args.port}/{suffix}", flush=True)
     if args.host == "0.0.0.0":
         for ip in primary_ips():

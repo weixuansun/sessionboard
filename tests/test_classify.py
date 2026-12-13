@@ -149,3 +149,8 @@ def test_threshold_boundary_running_window():
                     alive=True, seen_at=None, now=NOW) == "running"  # alive
     assert classify(sess(NOW - RUNNING_WINDOW_MS - 1, "tool_call"),
                     alive=None, seen_at=None, now=NOW) == "idle"  # heuristic
+
+
+def test_recent_permission_request_is_waiting_immediately():
+    assert classify(sess(NOW - 2_000, "permission_request"),
+                    alive=True, seen_at=None, now=NOW) == "waiting"

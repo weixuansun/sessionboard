@@ -80,6 +80,126 @@ pending ones "总结生成中…", failures "总结失败" (hover for the error)
 On API errors the last good text is kept and surfaced with
 `status: "error"` in the API.
 
+## Chat control (optional, on by default)
+
+The workflow view (`#/s/<tool>/<id>`) opens on a **chat tab** (对话 |
+流程图 toggle): user prompts and assistant replies as bubbles, tool steps
+folded between them ("▸ N 步工具调用", click to expand). A message box at
+the bottom (Ctrl/Cmd+Enter or 发送) delivers a prompt to that session.
+New messages appear through normal log polling; a pending bubble shows
+until the log reflects the sent message.
+
+**Delivery channels** (picked automatically per session):
+
+| Channel | When | How |
+|---------|------|-----|
+| `tmux` | CLI process alive and inside tmux | the prompt is typed into the pane (`tmux send-keys -l`, then Enter) — identical to typing in the terminal; permissions are whatever that terminal session has |
+| `resume` | process exited | headless relaunch resuming the session (below) |
+| `none` | process alive but not in tmux | refused: 请在终端里回复，或改用 tmux 启动 |
+
+Headless resume commands (argv lists, **no shell** — quotes, `$(...)`,
+backticks, `;` in the prompt are inert):
+
+- claude: `claude -p --resume <id> --permission-mode default -- <prompt>`
+- codex: `codex exec resume <id> -- <prompt>` (no extra args — `codex exec`
+  defaults to a read-only sandbox)
+- kimi: `kimi -S <id> --prompt=<prompt>` — **note: `kimi -p` auto-approves all
+  tool calls** (per the docs, prompt mode always uses the "auto"/Never Ask
+  permission mode and rejects `--yolo`/`--auto`/`--plan`).
+
+`--` (claude/codex) and the `--prompt=` form (kimi) make sure a prompt that
+starts with `-` is never parsed as a flag.
+
+The resumed process runs detached with cwd = the session's work dir
+(must still exist) and logs to `~/.sessionboard/sends/`. While it runs,
+the session shows as running and further sends are refused.
+**Claude caveat:** `claude -p --resume` may write the reply to a *new*
+session file/id — the answer may appear as a new card.
+
+**Multi-line prompts:** for the tmux channel newlines are collapsed into
+spaces (TUIs treat Enter as submit). The text is sent with
+`tmux send-keys -l --`, then, after a 0.5 s pause, a separate `Enter`:
+verified with kimi 2.10.0 that an Enter sent in the same burst is swallowed
+by the TUI's paste handling and the prompt just sits in the input box. The resume channel passes the prompt
+verbatim as one argv element.
+
+**Gating** (enforced server-side, mirrored in the UI): sending is allowed
+only in states waiting / idle / done_unread / history-with-exited-process.
+Refused when: `running` ("agent 正在运行，等它停下再发"), last event is a
+permission/approval request ("agent 在等你批准操作，请在终端里处理"), or
+one send is still in flight ("上一条还在处理中"; a resume process still
+running, or a tmux send less than 15 s ago). The detail endpoint still
+reports the channel and mode while sending is blocked.
+
+Approval detection for Kimi also covers kimi >= 2.10's
+`interaction.request` (kind `approval`) wire record, and a live session
+whose latest event is an approval request is `waiting` immediately.
+
+Note: after a turn ends the session stays `running` for up to 30 s (the
+running window), so the input unlocks up to 30 s after the reply appears.
+
+Flags: `--no-send` (fully read-only; the endpoint answers 403
+"只读模式"), `--no-full-access` (disable the full-access toggle
+entirely), `--resume-claude-args` / `--resume-codex-args` /
+`--resume-kimi-args` (shlex-split custom args, overriding the
+conservative defaults above), `--claude-bin` / `--codex-bin` /
+`--kimi-bin` (binary lookup: `$PATH`, plus `~/.kimi-code/bin/kimi` for
+kimi).
+
+The detail endpoint exposes the decision as
+`"control": {"enabled", "channel", "can_send", "reason", "mode", "pane",
+"full_access", "full_access_setting"}`.
+
+### Full access (完全权限) toggle
+
+Per-tool switch in the chat view (persisted in the state file under
+`settings.full_access`, default **off**). When on, the headless resume
+uses the tool's bypass flag **instead of** the conservative default
+(custom `--resume-*-args` still apply and are appended):
+
+- claude: `--dangerously-skip-permissions`
+  ([docs](https://code.claude.com/docs/en/cli-reference); alias for
+  `--permission-mode bypassPermissions`)
+- codex: `--dangerously-bypass-approvals-and-sandbox` placed before
+  `resume` ([docs](https://developers.openai.com/codex/cli/reference);
+  alias `--yolo`)
+- kimi: **no flag exists** — `kimi -p` *always* auto-approves every tool
+  call ([docs](https://moonshotai.github.io/kimi-code/en/reference/kimi-command.html));
+  the toggle changes nothing and the UI always shows
+  "FULL ACCESS（kimi -p 固有）" for the kimi resume channel.
+
+Turning the switch on asks for a one-time confirmation; while on, a red
+"FULL ACCESS" badge shows next to the input. The tmux channel is
+unaffected — a TUI session's permission mode was fixed when it was
+launched (the mode string says so). API:
+`POST /api/settings/full-access {"tool": "claude", "enabled": true}`
+(auth + Origin check; 403 under `--no-send`/`--no-full-access`, 400 for
+unknown tools); current state is in `/api/sessions` under
+`control_settings`.
+
+### Slash commands
+
+Typing `/` at the start of the chat input opens an autocomplete popup of
+the tool's built-in commands (name + short Chinese description) with
+arrow/Enter/Tab/Esc and mouse support. Command lists are curated from the
+official docs (see `sessionboard/slash.py` for the per-list source URLs):
+[kimi](https://moonshotai.github.io/kimi-code/en/reference/slash-commands.html),
+[claude](https://code.claude.com/docs/en/commands),
+[codex](https://developers.openai.com/codex/cli/slash-commands).
+
+Slash commands are TUI controls, so every entry is `headless: false`:
+they can only be delivered via the **tmux** channel (sent as literal text
++ Enter; the TUI's own completion handles them). On the resume channel
+the popup greys them out ("仅 tmux 会话可用") and the server refuses
+known commands with 400; unknown `/text` is sent as a regular message
+(matching the CLIs' documented behaviour).
+
+**Security note:** `/send` is remote command execution on the dev
+machine. It requires the auth token like everything else, rejects
+cross-origin requests, limits prompts to 8000 chars, and logs only
+tool/session/channel/length (never the prompt text, never the token).
+Consider `--no-send` when exposing the port on shared networks.
+
 API additions: top-level `"summary": {"enabled", "model"}` in
 `/api/sessions`, and per-session
 `"ai_summary": null | {"text", "generated_at", "stale", "status", "error"}`
@@ -169,6 +289,8 @@ non-loopback IP and hostname, plus an SSH-tunnel hint.
 - `POST /api/sessions/<tool>/<id>/seen` — mark seen
 - `POST /api/sessions/<tool>/<id>/collapse` — collapse to history
 - `POST /api/sessions/<tool>/<id>/pin` — pin back to canvas
+- `POST /api/sessions/<tool>/<id>/send` — body `{"prompt": "..."}`; chat
+  control (see below)
 
 POST bodies are JSON; `collapse`/`pin` accept `{"value": true|false}`.
 Auth: cookie `sb_token`, `Authorization: Bearer`, or `?token=` (302 +

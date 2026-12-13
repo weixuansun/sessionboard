@@ -370,3 +370,432 @@ def test_summary_input_is_bounded(ai_server):
     for messages in calls:
         assert messages[0]["role"] == "system"
         assert len(messages[1]["content"]) <= 4000
+
+
+# ------------------------------------------------------------ chat control
+
+def _write_kimi_session(root, sid, cwd, updated_at, running=False):
+    import json as _json
+    sdir = os.path.join(root, "sessions", "wd_t", sid)
+    os.makedirs(os.path.join(sdir, "agents", "main"), exist_ok=True)
+    state = {"id": sid, "cwd": cwd, "createdAt": updated_at - 1000,
+             "updatedAt": updated_at,
+             "agents": {"main": {"type": "main"}}}
+    with open(os.path.join(sdir, "state.json"), "w") as f:
+        _json.dump(state, f)
+    lines = [
+        {"type": "turn.prompt", "input": [{"type": "text", "text": "hi"}],
+         "origin": {"kind": "user"}, "time": updated_at - 500},
+    ]
+    if running:
+        lines.append({"type": "context.append_loop_event",
+                      "event": {"type": "tool.call", "name": "Bash",
+                                "args": {"command": "ls"}, "toolCallId": "t1"},
+                      "time": updated_at})
+    else:
+        lines.append({"type": "turn.ended", "reason": "completed",
+                      "time": updated_at})
+    with open(os.path.join(sdir, "agents", "main", "wire.jsonl"), "w") as f:
+        for line in lines:
+            f.write(_json.dumps(line) + "\n")
+    with open(os.path.join(root, "session_index.jsonl"), "a") as f:
+        f.write(_json.dumps({"sessionId": sid,
+                             "sessionDir": os.path.join("sessions", "wd_t",
+                                                        sid),
+                             "workDir": cwd}) + "\n")
+
+
+@pytest.fixture()
+def send_server(tmp_path):
+    from sessionboard.control import Controller
+    from sessionboard.liveness import Liveness
+
+    kimi_root = tmp_path / "kimi"
+    kimi_root.mkdir()
+    _write_kimi_session(str(kimi_root), "session_dead1", "/tmp",
+                        NOW - 3 * 3600_000)          # done_unread
+    _write_kimi_session(str(kimi_root), "session_live1", "/tmp",
+                        NOW, running=True)           # running
+
+    popens = []
+
+    class FakeProc:
+        def __init__(self, argv, **kw):
+            self.argv = argv
+            self.kw = kw
+
+        def poll(self):
+            return None                      # still running
+
+    ctl = Controller(
+        bins={"claude": "claude", "codex": "codex", "kimi": "kimi"},
+        resume_args={"claude": ["--permission-mode", "default"],
+                     "codex": ["--sandbox", "workspace-write"], "kimi": []},
+        state_dir=str(tmp_path),
+        which=lambda name: "/usr/bin/" + name,
+        runner=lambda argv: type("R", (), {"returncode": 0})(),
+        popen=lambda argv, **kw: popens.append((argv, kw))
+        or FakeProc(argv, **kw),
+        tmux_lister=lambda: [],
+        ppid_of=lambda pid: None)
+    # ps mode: live1 has a matching process, everything else is dead
+    lv = Liveness(ps_provider=lambda: [(999, "kimi-code -S session_live1")],
+                  cwd_resolver=lambda pid: None)
+    store = StateStore(str(tmp_path / "state.json"))
+    dash = Dashboard({"claude": CLAUDE_ROOT, "codex": CODEX_ROOT,
+                      "kimi": str(kimi_root)},
+                     store, liveness=lv, now_fn=lambda: NOW, controller=ctl)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd.server_address[1], popens
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_send_requires_auth(send_server):
+    port, _ = send_server
+    status, _, _ = req(port, "POST", "/api/sessions/kimi/session_dead1/send",
+                       body={"prompt": "hi"})
+    assert status == 401
+
+
+def test_send_foreign_origin_rejected(send_server):
+    port, _ = send_server
+    headers = bearer()
+    headers["Origin"] = "http://evil.example.com"
+    status, _, _ = req(port, "POST", "/api/sessions/kimi/session_dead1/send",
+                       headers=headers, body={"prompt": "hi"})
+    assert status == 403
+
+
+def test_send_resume_success_and_inflight(send_server):
+    port, popens = send_server
+    status, _, data = req(port, "POST",
+                          "/api/sessions/kimi/session_dead1/send",
+                          headers=bearer(), body={"prompt": "继续修复"})
+    assert status == 200
+    payload = json.loads(data)
+    assert payload["ok"] is True
+    assert payload["channel"] == "resume"
+    assert popens
+    argv, kw = popens[0]
+    assert argv == ["/usr/bin/kimi", "-S", "session_dead1", "--prompt=继续修复"]
+    assert kw["start_new_session"] is True
+    assert kw["cwd"] == "/tmp"
+    # second send while the resume process is alive -> refused
+    status, _, data = req(port, "POST",
+                          "/api/sessions/kimi/session_dead1/send",
+                          headers=bearer(), body={"prompt": "again"})
+    assert status == 409
+    assert "上一条" in json.loads(data)["error"]
+
+
+def test_send_running_refused(send_server):
+    port, _ = send_server
+    status, _, data = req(port, "POST",
+                          "/api/sessions/kimi/session_live1/send",
+                          headers=bearer(), body={"prompt": "hi"})
+    assert status == 409
+    assert "正在运行" in json.loads(data)["error"]
+
+
+def test_send_permission_request_refused(send_server):
+    port, _ = send_server
+    sid = "cccc3333-0000-4000-8000-000000000003"
+    status, _, data = req(port, "POST", f"/api/sessions/codex/{sid}/send",
+                          headers=bearer(), body={"prompt": "hi"})
+    assert status == 409
+    assert "批准" in json.loads(data)["error"]
+
+
+def test_send_validation(send_server):
+    port, _ = send_server
+    status, _, _ = req(port, "POST", "/api/sessions/kimi/session_dead1/send",
+                       headers=bearer(), body={"prompt": "   "})
+    assert status == 400
+    status, _, data = req(port, "POST",
+                          "/api/sessions/kimi/session_dead1/send",
+                          headers=bearer(), body={"prompt": "x" * 8001})
+    assert status == 400
+    assert "8000" in json.loads(data)["error"]
+
+
+def test_send_disabled_server(tmp_path):
+    from sessionboard.control import Controller
+    store = StateStore(str(tmp_path / "state.json"))
+    ctl = Controller(disabled=True, state_dir=str(tmp_path))
+    dash = Dashboard({"claude": CLAUDE_ROOT, "codex": CODEX_ROOT,
+                      "kimi": KIMI_ROOT},
+                     store, liveness=None, now_fn=lambda: NOW, controller=ctl)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        status, _, data = req(
+            port, "POST",
+            "/api/sessions/claude/aaaa1111-0000-4000-8000-000000000001/send",
+            headers=bearer(), body={"prompt": "hi"})
+        assert status == 403
+        assert "只读模式" in json.loads(data)["error"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_control_in_full_endpoint(send_server):
+    port, _ = send_server
+    status, _, data = req(port, "GET", "/api/sessions/kimi/session_dead1",
+                          headers=bearer())
+    assert status == 200
+    ctl = json.loads(data)["control"]
+    assert ctl["enabled"] is True
+    assert ctl["channel"] == "resume"
+    assert ctl["can_send"] is True
+    assert "kimi -p" in ctl["mode"]
+    assert ctl["pane"] is None
+    # a running session cannot be sent to
+    _, _, data = req(port, "GET", "/api/sessions/kimi/session_live1",
+                     headers=bearer())
+    ctl = json.loads(data)["control"]
+    assert ctl["can_send"] is False
+    assert "正在运行" in ctl["reason"]
+
+
+def test_control_disabled_without_controller(server):
+    port, _ = server
+    sid = "aaaa1111-0000-4000-8000-000000000001"
+    _, _, data = req(port, "GET", f"/api/sessions/claude/{sid}",
+                     headers=bearer())
+    ctl = json.loads(data)["control"]
+    assert ctl["channel"] == "disabled"
+    assert ctl["can_send"] is False
+
+
+# ------------------------------------------------------- full-access API
+
+def test_control_settings_defaults(server):
+    # server fixture has no controller: send disabled, toggles off
+    port, _ = server
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    cs = json.loads(data)["control_settings"]
+    assert cs["send_enabled"] is False
+    assert cs["full_access_allowed"] is False
+    assert cs["full_access"] == {"claude": False, "codex": False,
+                                 "kimi": False}
+
+
+def test_full_access_toggle_flow(send_server):
+    port, _ = send_server
+    # default off
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    cs = json.loads(data)["control_settings"]
+    assert cs["send_enabled"] is True
+    assert cs["full_access_allowed"] is True
+    assert cs["full_access"]["claude"] is False
+    # turn on
+    status, _, data = req(port, "POST", "/api/settings/full-access",
+                          headers=bearer(),
+                          body={"tool": "claude", "enabled": True})
+    assert status == 200
+    assert json.loads(data)["full_access"]["claude"] is True
+    _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+    assert json.loads(data)["control_settings"]["full_access"]["claude"] \
+        is True
+    # back off
+    status, _, data = req(port, "POST", "/api/settings/full-access",
+                          headers=bearer(),
+                          body={"tool": "claude", "enabled": False})
+    assert status == 200
+    assert json.loads(data)["full_access"]["claude"] is False
+
+
+def test_full_access_toggle_persisted(tmp_path):
+    from sessionboard.store import StateStore as SS
+    path = str(tmp_path / "state.json")
+    store = SS(path)
+    assert store.get_settings()["full_access"] == {}
+    assert store.is_full_access("claude") is False
+    store.set_full_access("claude", True)
+    store2 = SS(path)
+    assert store2.is_full_access("claude") is True
+    assert store2.is_full_access("kimi") is False
+
+
+def test_full_access_settings_auth_and_origin(send_server):
+    port, _ = send_server
+    status, _, _ = req(port, "POST", "/api/settings/full-access",
+                       body={"tool": "claude", "enabled": True})
+    assert status == 401
+    headers = bearer()
+    headers["Origin"] = "http://evil.example.com"
+    status, _, _ = req(port, "POST", "/api/settings/full-access",
+                       headers=headers,
+                       body={"tool": "claude", "enabled": True})
+    assert status == 403
+
+
+def test_full_access_unknown_tool(send_server):
+    port, _ = send_server
+    status, _, data = req(port, "POST", "/api/settings/full-access",
+                          headers=bearer(),
+                          body={"tool": "emacs", "enabled": True})
+    assert status == 400
+    assert "未知工具" in json.loads(data)["error"]
+
+
+def _settings_server(tmp_path, ctl):
+    store = StateStore(str(tmp_path / "state.json"))
+    dash = Dashboard({"claude": CLAUDE_ROOT, "codex": CODEX_ROOT,
+                      "kimi": KIMI_ROOT},
+                     store, liveness=None, now_fn=lambda: NOW, controller=ctl)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, httpd.server_address[1]
+
+
+def test_full_access_settings_refused_when_disabled(tmp_path):
+    from sessionboard.control import Controller
+    # --no-send
+    httpd, port = _settings_server(
+        tmp_path, Controller(disabled=True, state_dir=str(tmp_path)))
+    try:
+        status, _, data = req(port, "POST", "/api/settings/full-access",
+                              headers=bearer(),
+                              body={"tool": "claude", "enabled": True})
+        assert status == 403
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    # --no-full-access
+    httpd, port = _settings_server(
+        tmp_path, Controller(state_dir=str(tmp_path),
+                             full_access_enabled=False))
+    try:
+        status, _, data = req(port, "POST", "/api/settings/full-access",
+                              headers=bearer(),
+                              body={"tool": "claude", "enabled": True})
+        assert status == 403
+        assert "禁用" in json.loads(data)["error"]
+        _, _, data = req(port, "GET", "/api/sessions", headers=bearer())
+        cs = json.loads(data)["control_settings"]
+        assert cs["full_access_allowed"] is False
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_full_access_resume_argv_via_api(tmp_path):
+    from sessionboard.control import Controller
+    from sessionboard.liveness import Liveness
+
+    kimi_root = tmp_path / "kimi"
+    kimi_root.mkdir()
+    _write_kimi_session(str(kimi_root), "session_dead1", "/tmp",
+                        NOW - 3 * 3600_000)
+    popens = []
+
+    class FakeProc:
+        def __init__(self, argv, **kw):
+            self.argv = argv
+
+        def poll(self):
+            return None
+
+    store = StateStore(str(tmp_path / "state.json"))
+    store.set_full_access("kimi", True)      # kimi: argv must not change
+    ctl = Controller(
+        bins={"kimi": "kimi"}, state_dir=str(tmp_path),
+        which=lambda name: "/usr/bin/" + name,
+        popen=lambda argv, **kw: popens.append(argv) or FakeProc(argv),
+        tmux_lister=lambda: [], ppid_of=lambda pid: None,
+        full_access_getter=store.is_full_access)
+    lv = Liveness(ps_provider=lambda: [], cwd_resolver=lambda pid: None)
+    dash = Dashboard({"kimi": str(kimi_root)}, store, liveness=lv,
+                     now_fn=lambda: NOW, controller=ctl)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        status, _, _ = req(port, "POST",
+                           "/api/sessions/kimi/session_dead1/send",
+                           headers=bearer(), body={"prompt": "hi"})
+        assert status == 200
+        assert popens[0] == ["/usr/bin/kimi", "-S", "session_dead1",
+                             "--prompt=hi"]          # unchanged by the toggle
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+# --------------------------------------------------------- slash commands
+
+def test_slash_commands_in_detail(send_server):
+    port, _ = send_server
+    _, _, data = req(port, "GET", "/api/sessions/kimi/session_dead1",
+                     headers=bearer())
+    cmds = json.loads(data)["slash_commands"]
+    names = {c["name"] for c in cmds}
+    assert "/goal" in names and "/plan" in names
+    assert all(c["headless"] is False for c in cmds)
+
+
+def test_resume_refuses_non_headless_slash(send_server):
+    port, _ = send_server
+    status, _, data = req(port, "POST",
+                          "/api/sessions/kimi/session_dead1/send",
+                          headers=bearer(), body={"prompt": "/plan on"})
+    assert status == 400
+    assert "仅 tmux 会话可用" in json.loads(data)["error"]
+
+
+def test_resume_allows_unknown_slash_text(send_server):
+    port, _ = send_server
+    # unknown /-text is sent as a regular message (documented behaviour)
+    status, _, _ = req(port, "POST",
+                       "/api/sessions/kimi/session_dead1/send",
+                       headers=bearer(),
+                       body={"prompt": "/not-a-command hi"})
+    assert status == 200
+
+
+def test_tmux_allows_slash_command(tmp_path):
+    from sessionboard.control import Controller
+    from sessionboard.liveness import Liveness
+
+    kimi_root = tmp_path / "kimi"
+    kimi_root.mkdir()
+    _write_kimi_session(str(kimi_root), "session_tm1", "/tmp",
+                        NOW - 60_000)                # waiting (alive)
+    runs = []
+
+    class R:
+        returncode = 0
+
+    ctl = Controller(
+        bins={"kimi": "kimi"}, state_dir=str(tmp_path),
+        which=lambda name: "/usr/bin/" + name,
+        runner=lambda argv: runs.append(argv) or R(),
+        tmux_lister=lambda: [(10, "%1")],
+        ppid_of=lambda pid: {999: 10}.get(pid))
+    # session_tm1 has a live process inside tmux pane %1
+    lv = Liveness(ps_provider=lambda: [(999, "kimi-code -S session_tm1")],
+                  cwd_resolver=lambda pid: None)
+    store = StateStore(str(tmp_path / "state.json"))
+    # mark it seen so it is waiting, not done_unread... (dead? no: alive)
+    dash = Dashboard({"kimi": str(kimi_root)}, store, liveness=lv,
+                     now_fn=lambda: NOW, controller=ctl)
+    httpd = build_server("127.0.0.1", 0, dash, TOKEN)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        # session_tm1's last event is turn.ended (not running), alive ->
+        # tmux channel; slash commands are allowed there
+        status, _, data = req(port, "POST",
+                              "/api/sessions/kimi/session_tm1/send",
+                              headers=bearer(), body={"prompt": "/plan on"})
+        assert status == 200, data
+        assert runs[0][:6] == ["tmux", "send-keys", "-t", "%1", "-l", "--"]
+        assert runs[0][6] == "/plan on"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
