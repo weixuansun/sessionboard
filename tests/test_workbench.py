@@ -176,6 +176,40 @@ def test_control_lifecycle_and_web_approval(tmp_path):
     assert ["tmux", "kill-pane", "-t", "%9"] in calls
 
 
+def test_control_tmux_inflight_unlocks_early_on_turn_end(tmp_path):
+    now_m = [100.0]
+    ctl = Controller(
+        runner=lambda argv: _ok(),
+        tmux_lister=lambda: [(100, "%9")],
+        ppid_of=lambda pid: 100 if pid == 200 else 1,
+        clock=lambda: now_m[0],
+        state_dir=str(tmp_path),
+        enter_delay=0.0,
+        in_flight_ttl=15.0,
+    )
+    cv = ctl.status("kimi", "s1", state="waiting",
+                    last_event_kind="assistant_turn_end",
+                    alive=True, pid=200)
+    assert cv["can_send"] is True
+    ctl.send("kimi", "s1", "hi", cv, str(tmp_path))
+
+    # Immediately after send (same/old updated_at): still locked
+    cv_locked = ctl.status("kimi", "s1", state="waiting",
+                           last_event_kind="assistant_turn_end",
+                           alive=True, pid=200, updated_at=1000)
+    assert cv_locked["can_send"] is False
+    assert "上一条" in cv_locked["reason"]
+
+    # Once log advances past send time and settles to waiting + turn_end,
+    # unlocks immediately without waiting out the 15s TTL!
+    now_m[0] = 104.0
+    cv_ready = ctl.status("kimi", "s1", state="waiting",
+                          last_event_kind="assistant_turn_end",
+                          alive=True, pid=200,
+                          updated_at=int(time.time() * 1000) + 5000)
+    assert cv_ready["can_send"] is True
+
+
 def test_control_interrupt_and_stop_resume_subprocess(tmp_path):
     terminated = []
 

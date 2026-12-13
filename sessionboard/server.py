@@ -657,7 +657,8 @@ class Dashboard:
             last_event_kind=s.last_event_kind,
             alive=None if alive_map is None else proc is not None,
             pid=proc.pid if proc else None, cwd=s.cwd,
-            capture_approval=capture_approval)
+            capture_approval=capture_approval,
+            updated_at=s.updated_at)
 
     def _find_session(self, tool, session_id):
         parser = PARSERS.get(tool)

@@ -176,12 +176,19 @@
   white-space:pre-wrap;word-break:break-word;max-height:58vh;overflow-y:auto;
 }
 
-/* ---------- worktree launch section ---------- */
+/* ---------- worktree launch section & sticky modal actions ---------- */
 .wt-box{
-  border:1px solid var(--border);border-radius:8px;padding:9px 11px;
-  background:var(--bg);display:flex;flex-direction:column;gap:7px;
+  border:1px solid var(--border);border-radius:8px;padding:8px 11px;
+  background:var(--bg);display:flex;flex-direction:column;gap:6px;
 }
 .wt-branch-row{display:flex;flex-direction:column;gap:4px;margin-top:2px}
+.modal-box{max-height:90vh !important;padding:16px 20px 0 !important}
+.mform{gap:9px !important}
+.mform textarea{min-height:58px !important}
+.mactions{
+  position:sticky;bottom:0;background:var(--panel);
+  padding:10px 0 16px;margin-top:4px;border-top:1px solid var(--border);
+}
 
 @media (max-width:1040px){
   #split-pane{

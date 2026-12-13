@@ -179,12 +179,23 @@ class Controller:
             cur = parent
         return None
 
-    def _in_flight(self, key):
+    def _in_flight(self, key, state=None, last_event_kind=None,
+                   updated_at=None):
         entry = self._inflight.get(key)
         if entry is None:
             return False
-        kind, payload = entry
+        kind = entry[0]
+        payload = entry[1]
         if kind == "tmux":
+            sent_ts = entry[2] if len(entry) >= 3 else None
+            # If the session log has already advanced past the send time
+            # and settled on an explicit assistant_turn_end, unlock right
+            # away instead of waiting out the full 15s tmux TTL.
+            if sent_ts is not None and updated_at is not None and \
+                    updated_at > sent_ts and state == "waiting" and \
+                    last_event_kind == "assistant_turn_end":
+                self._inflight.pop(key, None)
+                return False
             if self._clock() < payload:
                 return True
         else:  # resume subprocess
@@ -220,7 +231,7 @@ class Controller:
     # --------------------------------------------------------------- status
 
     def status(self, tool, session_id, state, last_event_kind, alive,
-               pid=None, cwd=None, capture_approval=False):
+               pid=None, cwd=None, capture_approval=False, updated_at=None):
         """Control view for one session (see API docs for the shape)."""
         base = {"enabled": not self.disabled, "channel": "none",
                 "can_send": False, "reason": None, "mode": None,
@@ -255,7 +266,9 @@ class Controller:
 
         # 2) lifecycle capabilities (interrupt / stop / web approval)
         key = self._key(tool, session_id)
-        in_flight = self._in_flight(key)
+        in_flight = self._in_flight(
+            key, state=state, last_event_kind=last_event_kind,
+            updated_at=updated_at)
         entry = self._inflight.get(key)
         resume_running = bool(entry and entry[0] == "resume")
         if base["channel"] == "tmux" and base["pane"]:
@@ -440,7 +453,7 @@ class Controller:
                 getattr(r2, "returncode", 1) != 0:
             raise ControlError("tmux 发送失败")
         self._inflight[self._key(tool, session_id)] = (
-            "tmux", self._clock() + self._ttl)
+            "tmux", self._clock() + self._ttl, int(time.time() * 1000))
         self._log_send(tool, session_id, "tmux", len(prompt))
         return {"channel": "tmux", "pane": pane}
 
