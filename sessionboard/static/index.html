@@ -213,24 +213,6 @@ body.sb-collapsed #sidebar{display:none}
 .summary .val .pill{margin-left:8px}
 .summary .val.muted{color:var(--muted)}
 
-.rail{position:relative;padding-left:26px}
-.rail::before{
-  content:"";position:absolute;left:8px;top:6px;bottom:6px;width:2px;background:var(--border);
-  border-radius:2px;
-}
-.turn{margin-bottom:26px;position:relative}
-.turn-node{display:flex;gap:12px;align-items:flex-start;position:relative}
-.avatar{
-  position:absolute;left:-26px;top:0;width:18px;height:18px;border-radius:50%;
-  background:#233052;border:1px solid var(--accent);color:var(--accent);
-  font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;
-}
-.turn-prompt{
-  background:var(--panel);border:1px solid var(--border);border-radius:8px;
-  padding:8px 12px;font-size:13px;word-break:break-word;max-width:760px;
-}
-.turn-ts{font-size:11px;color:var(--faint);margin-top:4px}
-.steps{margin:10px 0 0 10px;display:flex;flex-direction:column;gap:5px}
 .step{
   display:flex;align-items:flex-start;gap:10px;padding:5px 8px;border-radius:6px;
   max-width:760px;
@@ -273,42 +255,63 @@ body.sb-collapsed #sidebar{display:none}
 }
 .sub-conc .cl{color:var(--faint);font-size:10.5px;text-transform:uppercase;letter-spacing:.6px;margin-right:6px}
 
-.conclusion-node{
-  margin:10px 0 0 10px;max-width:760px;background:#14251b;border:1px solid #234a30;
-  border-radius:8px;padding:9px 12px;font-size:12.5px;color:#b8dcc4;word-break:break-word;
-}
-.conclusion-node .cl{
-  display:block;font-size:10px;text-transform:uppercase;letter-spacing:.8px;
-  color:var(--green);font-weight:700;margin-bottom:3px;
-}
 .detail-loading,.detail-error{color:var(--faint);padding:40px;text-align:center}
 
-/* ---------- detail tabs ---------- */
-.dtabs{display:flex;gap:6px;margin-bottom:14px}
-.dtab{
-  font-size:12.5px;padding:4px 14px;border:1px solid var(--border);
-  border-radius:6px;color:var(--muted);background:var(--panel);
+/* ---------- unified session view ---------- */
+#detail{max-width:860px;margin:0 auto}
+.summary.compact .row{padding:6px 14px}
+.tl-meta{font-size:11px;color:var(--faint);margin:-4px 0 0 4px}
+#newmsg{
+  /* centered over the conversation column, just above the pinned input
+     (bottom is set from the input height in positionNewMsg) */
+  position:fixed;left:50%;transform:translateX(-50%);bottom:190px;z-index:90;background:var(--accent);
+  color:#0b1020;font-size:12px;font-weight:650;padding:6px 14px;
+  border-radius:20px;box-shadow:0 4px 16px rgba(0,0,0,.4);
 }
-.dtab:hover{color:var(--text);border-color:var(--border2)}
-.dtab.active{color:var(--text);border-color:var(--accent);background:#16202f}
+
+/* agent replies: plain readable text blocks (Codex-app style), no bubble */
+.agent-msg{
+  align-self:stretch;font-size:13.5px;line-height:1.55;color:var(--text);
+  word-break:break-word;padding:2px;
+}
+.agent-msg.pending{color:var(--faint);font-style:italic}
+.md-p{margin:0 0 6px}
+.md-h{font-weight:650;margin:10px 0 4px}
+.md-h1{font-size:16px}
+.md-h2{font-size:15px}
+.md-h3,.md-h4{font-size:14px}
+.md-code{
+  background:var(--panel);border:1px solid var(--border);border-radius:8px;
+  padding:9px 12px;font-size:12.5px;overflow-x:auto;margin:6px 0;
+  white-space:pre;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.md-ic{
+  background:var(--panel2);border-radius:4px;padding:0 4px;font-size:12.5px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.md-list{margin:0 0 6px}
+.md-li{display:flex;gap:8px}
+.md-bullet{color:var(--faint);flex:0 0 auto}
 
 /* ---------- chat view ---------- */
-.chat{display:flex;flex-direction:column;gap:10px;max-width:820px;margin-bottom:16px}
+.chat{display:flex;flex-direction:column;gap:10px;margin-bottom:16px}
 .bubble{
   padding:9px 13px;border-radius:10px;font-size:13px;max-width:85%;
   word-break:break-word;white-space:pre-wrap;
 }
 .bubble.user{align-self:flex-end;background:#16202f;border:1px solid #2b3a55}
-.bubble.assistant{align-self:flex-start;background:var(--panel);border:1px solid var(--border)}
-.bubble.pending{color:var(--faint);font-style:italic}
 .steps-toggle{
   align-self:flex-start;font-size:11.5px;color:var(--muted);
   border:1px solid var(--border);border-radius:5px;padding:2px 9px;
 }
 .steps-toggle:hover{color:var(--text);border-color:var(--border2)}
-.chat-steps{margin-left:16px;display:flex;flex-direction:column;gap:5px}
+.chat-steps{
+  margin-left:16px;padding-left:14px;border-left:2px solid var(--border);
+  display:flex;flex-direction:column;gap:5px;
+}
+.step.open .step-detail{white-space:normal;overflow:visible;word-break:break-word}
 .chat-input{
-  max-width:820px;border-top:1px solid var(--border);padding-top:10px;
+  border-top:1px solid var(--border);padding-top:10px;
   margin-top:4px;position:sticky;bottom:0;background:var(--bg);
   padding-bottom:12px;
   /* paint over the scroll container's bottom padding so chat bubbles
@@ -480,6 +483,8 @@ body.sb-collapsed #sidebar{display:none}
   </div>
 </div>
 
+<button id="newmsg" hidden>↓ 新消息</button>
+
 <script>
 'use strict';
 
@@ -566,7 +571,7 @@ const KIND = {
   test:     {ic:'✓', c:'#3fb950', bg:'#14251b', bd:'#234a30', verb:'Test',     one:'run',       many:'runs'},
   search:   {ic:'S',  c:'#56b6c2', bg:'#14242a', bd:'#25424b', verb:'Searched', one:'query',     many:'queries'},
   subagent: {ic:'A',  c:'#c678dd', bg:'#241a2e', bd:'#3a2d52', verb:'Spawned',  one:'subagent',  many:'subagents'},
-  web:      {ic:'G',  c:'#56b6c2', bg:'#14242a', bd:'#25424b', verb:'Web',      one:'request',   many:'requests'},
+  web:      {ic:'🌐', c:'#56b6c2', bg:'#14242a', bd:'#25424b', verb:'Web',      one:'request',   many:'requests'},
   todo:     {ic:'☑', c:'#8b93a5', bg:'#1a2030', bd:'#333c4f', verb:'Todos',    one:'update',    many:'updates'},
   other:    {ic:'•',  c:'#8b93a5', bg:'#1a2030', bd:'#333c4f', verb:'Step',     one:'step',      many:'steps'}
 };
@@ -590,9 +595,12 @@ let expandedFolds = new Set();  // fold keys that are expanded
 let expandedPrompts = new Set();// prompt keys shown in full
 let seenSentFor = null;
 let searchText = '';
-let detailTab = 'chat';         // 'chat' | 'flow'
 let pendingSend = null;         // {key, prompt, turns} awaiting agent reply
 let chatUI = null;              // persistent chat input DOM (per session)
+let expandedTurns = new Set();  // turns the user explicitly expanded
+let collapsedTurns = new Set(); // turns the user explicitly collapsed
+let detailViewKey = null;       // sessionKey of the open detail view
+let detailContentLen = 0;       // content-size metric for new-message pill
 let hostFilter = localStorage.getItem('sb-host-filter') || 'all';
 let hostsOpen = false;          // hosts panel visible
 let hostsPanelUI = null;        // built-once hosts panel DOM refs
@@ -621,6 +629,74 @@ function promptBlock(text, key){
     wrap.appendChild(btn);
   }
   return wrap;
+}
+
+/* Tiny safe markdown renderer: everything goes through textContent, so
+   raw log text can never become markup. */
+function mdInline(node, text){
+  const re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))){
+    if (m.index > last)
+      node.appendChild(document.createTextNode(text.slice(last, m.index)));
+    if (m[1]) node.appendChild(el('code', 'md-ic', m[1].slice(1, -1)));
+    else if (m[2]) node.appendChild(el('strong', null, m[2].slice(2, -2)));
+    else node.appendChild(el('em', null, m[3].slice(1, -1)));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length)
+    node.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function mdRender(text){
+  const root = el('div', 'md');
+  const lines = String(text == null ? '' : text).split('\n');
+  const isLi = l => /^\s*([-*+]|\d+\.)\s+/.test(l);
+  let i = 0;
+  while (i < lines.length){
+    const line = lines[i];
+    if (line.trim().startsWith('```')){
+      const buf = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')){
+        buf.push(lines[i]); i++;
+      }
+      i++;                                     // closing fence
+      const pre = el('pre', 'md-code');
+      pre.textContent = buf.join('\n');
+      root.appendChild(pre);
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h){
+      const hv = el('div', 'md-h md-h' + h[1].length);
+      mdInline(hv, h[2]);
+      root.appendChild(hv);
+      i++; continue;
+    }
+    if (isLi(line)){
+      const list = el('div', 'md-list');
+      while (i < lines.length && isLi(lines[i])){
+        const m2 = lines[i].match(/^\s*([-*+]|\d+\.)\s+(.*)$/);
+        const item = el('div', 'md-li');
+        item.appendChild(el('span', 'md-bullet',
+          /^\s*\d+\./.test(lines[i]) ? m2[1] : '•'));
+        const span = el('span', null);
+        mdInline(span, m2[2]);
+        item.appendChild(span);
+        list.appendChild(item);
+        i++;
+      }
+      root.appendChild(list);
+      continue;
+    }
+    if (line.trim() === ''){ i++; continue; }
+    const p = el('div', 'md-p');
+    mdInline(p, line);
+    root.appendChild(p);
+    i++;
+  }
+  return root;
 }
 
 /* ================= network ================= */
@@ -986,15 +1062,37 @@ function stepIcon(kind){
   return ic;
 }
 
-function stepNode(st, clickable){
-  const node = el('div', 'step' + (clickable ? ' clickable' : ''));
+function stepLabel(st){
+  const label = st.label || st.kind || 'step';
+  if (st.kind === 'web'){
+    const m = label.match(/^[A-Za-z]+:\s*(.*)$/);
+    const target = m ? m[1] : label;
+    return /search/i.test(label) ? 'Web search: ' + target
+                                 : 'Fetch: ' + target;
+  }
+  return label;
+}
+
+function stepNode(st, clickable, detailKey){
+  const hasDetail = !!st.detail;
+  const open = !!(detailKey && expandedFolds.has(detailKey));
+  const node = el('div', 'step' +
+    ((clickable || hasDetail) ? ' clickable' : '') + (open ? ' open' : ''));
   node.appendChild(el('span', 'fold-caret', clickable ? '▸' : ''));
   node.appendChild(stepIcon(st.kind));
   const body = el('div', 'step-body');
-  body.appendChild(el('div', 'step-label', st.label || st.kind || 'step'));
-  if (st.detail) body.appendChild(el('div', 'step-detail', st.detail));
+  body.appendChild(el('div', 'step-label', stepLabel(st)));
+  if (hasDetail) body.appendChild(el('div', 'step-detail', st.detail));
   node.appendChild(body);
   if (st.ts) node.appendChild(el('span', 'step-ts', fmtClock(st.ts)));
+  if (hasDetail && detailKey){
+    // click toggles the full detail (wrapped) vs the one-line ellipsis
+    node.addEventListener('click', () => {
+      if (expandedFolds.has(detailKey)) expandedFolds.delete(detailKey);
+      else expandedFolds.add(detailKey);
+      renderDetail();
+    });
+  }
   return node;
 }
 
@@ -1023,11 +1121,11 @@ function renderSubagent(container, sub, keyPrefix){
   container.appendChild(branch);
 }
 
-function renderStepWithBranch(container, st, ctx, groupPos){
-  container.appendChild(stepNode(st || {}, false));
+function renderStepWithBranch(container, st, ctx, posKey){
+  container.appendChild(stepNode(st || {}, false, ctx.prefix + '|s' + posKey));
   if (st && st.subagent_id){
     const sub = findSubagent(ctx.turn, st.subagent_id);
-    if (sub) renderSubagent(container, sub, ctx.prefix + '|sa' + groupPos);
+    if (sub) renderSubagent(container, sub, ctx.prefix + '|sa' + posKey);
   }
 }
 
@@ -1063,7 +1161,8 @@ function renderSteps(container, steps, ctx){
 
     if (expanded){
       const sub = el('div', 'sub-steps');
-      g.steps.forEach(st => renderStepWithBranch(sub, st, ctx, g.pos));
+      g.steps.forEach((st, i2) =>
+        renderStepWithBranch(sub, st, ctx, g.pos + '.' + i2));
       container.appendChild(sub);
     }
   });
@@ -1264,74 +1363,71 @@ function updateChatUI(d){
   renderFaRow(d || {});
 }
 
-function renderChat(root, d, sessionKey){
-  const chat = el('div', 'chat');
-  const turns = d.turns || [];
-  if (!turns.length){
-    chat.appendChild(el('div', 'detail-loading', '还没有对话记录。'));
-  }
-  turns.forEach((t, ti) => {
-    const ub = el('div', 'bubble user');
-    ub.appendChild(promptBlock(t && t.prompt, sessionKey + '|p' + ti));
-    chat.appendChild(ub);
+function nearBottomPx(){
+  const m = $('main');
+  return m.scrollHeight - m.scrollTop - m.clientHeight < 80;
+}
+function positionNewMsg(){
+  const inp = chatUI && chatUI.wrap;
+  // sit 12px above the top edge of the pinned input
+  const top = inp && inp.isConnected ? inp.getBoundingClientRect().top
+                                     : window.innerHeight - 160;
+  $('newmsg').style.bottom = Math.round(window.innerHeight - top + 12) + 'px';
+  const m = $('main').getBoundingClientRect();
+  $('newmsg').style.left = Math.round(m.left + m.width / 2) + 'px';
+}
+function showNewMsg(){ positionNewMsg(); $('newmsg').hidden = false; }
+function hideNewMsg(){ $('newmsg').hidden = true; }
 
-    const steps = (t && t.steps) || [];
-    if (steps.length){
-      const key = sessionKey + '|csteps' + ti;
-      const open = expandedFolds.has(key);
-      const tg = el('button', 'steps-toggle',
-        (open ? '▾ ' : '▸ ') + steps.length + ' 步工具调用');
-      tg.addEventListener('click', () => {
-        if (expandedFolds.has(key)) expandedFolds.delete(key);
-        else expandedFolds.add(key);
-        renderDetail();
-      });
-      chat.appendChild(tg);
-      if (open){
-        const wrap = el('div', 'chat-steps');
-        steps.forEach(st => wrap.appendChild(stepNode(st, false)));
-        chat.appendChild(wrap);
-      }
-    }
+function fmtDur(ms){
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60), rs = s % 60;
+  if (m < 60) return m + 'm ' + String(rs).padStart(2, '0') + 's';
+  return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+}
 
-    if (t && t.conclusion){
-      const ab = el('div', 'bubble assistant');
-      ab.appendChild(document.createTextNode(t.conclusion));
-      chat.appendChild(ab);
-    }
+function turnDuration(turn, nextTurn){
+  // started_at -> last step ts.  The next turn's start is NOT used: it
+  // would count the idle time the session spent waiting for the user.
+  if (!turn || !turn.started_at) return 0;
+  let end = 0;
+  ((turn && turn.steps) || []).forEach(s => {
+    if (s && s.ts > end) end = s.ts;
   });
-  if (pendingSend && pendingSend.key === sessionKey){
-    chat.appendChild(el('div', 'bubble assistant pending',
-      pendingSend.slash ? '命令已发送到终端（斜杠命令通常不会出现在对话日志里）'
-                        : '已发送，等待 agent…'));
-  }
-  root.appendChild(chat);
+  ((turn && turn.subagents) || []).forEach(sub => {
+    ((sub && sub.steps) || []).forEach(s => {
+      if (s && s.ts > end) end = s.ts;
+    });
+  });
+  return end > turn.started_at ? end - turn.started_at : 0;
+}
 
-  // persistent input nodes so the 3s poll doesn't eat keystrokes
-  const freshChat = !chatUI || chatUI.key !== sessionKey;
-  if (freshChat) chatUI = buildChatUI(sessionKey);
-  root.appendChild(chatUI.wrap);
-  updateChatUI(d);
-
-  // jump to the latest message when a chat is first opened, and keep the
-  // newest bubble in view while a send is pending
-  if (freshChat || (pendingSend && pendingSend.key === sessionKey)){
-    const main = $('main');
-    main.scrollTop = main.scrollHeight;
-    return true;
+function turnExpanded(key, isLast){
+  if (expandedTurns.has(key)) return true;
+  if (collapsedTurns.has(key)) return false;
+  return isLast;                       // latest turn expanded by default
+}
+function toggleTurn(key, isLast){
+  if (turnExpanded(key, isLast)){
+    expandedTurns.delete(key);
+    collapsedTurns.add(key);
+  } else {
+    collapsedTurns.delete(key);
+    expandedTurns.add(key);
   }
-  return false;
 }
 
 function renderDetail(){
   const root = $('detail');
   const main = $('main');
-  const scrollTop = main.scrollTop;
+  const prevScroll = main.scrollTop;
+  const wasNear = nearBottomPx();
   root.replaceChildren();
 
   if (!workflow){
     root.appendChild(el('div', 'detail-loading', 'Loading session…'));
-    main.scrollTop = scrollTop;
+    main.scrollTop = prevScroll;
     return;
   }
   const d = workflow;
@@ -1353,23 +1449,8 @@ function renderDetail(){
   head.appendChild(title);
   root.appendChild(head);
 
-  // tabs: chat (default) | workflow chart
-  const tabs = el('div', 'dtabs');
-  [['chat', '对话'], ['flow', '流程图']].forEach(([key, label]) => {
-    const b = el('button', 'dtab' + (detailTab === key ? ' active' : ''), label);
-    b.addEventListener('click', () => { detailTab = key; renderDetail(); });
-    tabs.appendChild(b);
-  });
-  root.appendChild(tabs);
-
-  if (detailTab === 'chat'){
-    const jumped = renderChat(root, d, sessionKey);
-    if (!jumped) main.scrollTop = scrollTop;
-    return;
-  }
-
-  // summary panel
-  const sum = el('div', 'summary');
+  // compact info header (was the chart view's summary panel)
+  const sum = el('div', 'summary compact');
 
   const r1 = el('div', 'row');
   r1.appendChild(el('div', 'lbl', "What it's doing"));
@@ -1383,63 +1464,124 @@ function renderDetail(){
   const v2 = el('div', 'val muted');
   let where = d.last_action || '—';
   if (d.state === 'waiting'){
-    // Parked on the user: show what it said (or what it asked) last.
     const said = (lastTurn && lastTurn.conclusion) || d.last_action || '';
     where = 'Waiting for you: ' + trunc(said, 140);
   }
-  v2.appendChild(document.createTextNode(where));
+  v2.appendChild(promptBlock(where, sessionKey + '|where'));
   v2.appendChild(statusPill(d.state));
   r2.appendChild(v2);
   sum.appendChild(r2);
 
   const r3 = el('div', 'row');
   r3.appendChild(el('div', 'lbl', 'Latest conclusion'));
-  r3.appendChild(el('div', 'val' + (lastTurn && lastTurn.conclusion ? '' : ' muted'),
-    (lastTurn && lastTurn.conclusion) || '—'));
+  const v3 = el('div', 'val' + (lastTurn && lastTurn.conclusion ? '' : ' muted'));
+  v3.appendChild(promptBlock(lastTurn && lastTurn.conclusion,
+                             sessionKey + '|conc'));
+  r3.appendChild(v3);
   sum.appendChild(r3);
+
+  const ai = d.ai_summary || null;
+  if (ai && ai.text){
+    const r4 = el('div', 'row');
+    r4.appendChild(el('div', 'lbl', 'AI 总结'));
+    const v4 = el('div', 'val');
+    v4.appendChild(document.createTextNode(ai.text));
+    const age = el('span', 'ai-age', relCn(ai.generated_at));
+    age.style.marginLeft = '8px';
+    v4.appendChild(age);
+    if (ai.stale){
+      const f = el('span', 'ai-flag', '更新中…');
+      f.style.marginLeft = '8px';
+      v4.appendChild(f);
+    }
+    r4.appendChild(v4);
+    sum.appendChild(r4);
+  }
 
   root.appendChild(sum);
 
-  // turn rail
-  const rail = el('div', 'rail');
+  // unified timeline: prompt bubble -> workflow nodes -> reply bubble
+  const tl = el('div', 'chat');
   if (!turns.length){
-    rail.appendChild(el('div', 'detail-loading', 'No turns recorded yet.'));
+    tl.appendChild(el('div', 'detail-loading', '还没有对话记录。'));
   }
   turns.forEach((t, ti) => {
-    const turn = el('div', 'turn');
+    const isLast = ti === turns.length - 1;
 
-    const tn = el('div', 'turn-node');
-    tn.appendChild(el('span', 'avatar', 'U'));
-    const tb = el('div', null);
-    const tp = el('div', 'turn-prompt');
-    tp.appendChild(promptBlock(t && t.prompt, sessionKey + '|p' + ti));
-    tb.appendChild(tp);
-    tn.appendChild(tb);
-    turn.appendChild(tn);
-    turn.appendChild(el('div', 'turn-ts',
-      'turn ' + ((t && t.index !== undefined && t.index !== null) ? t.index : ti + 1) +
-      (t && t.started_at ? ' · ' + fmtClock(t.started_at) + ' · ' + rel(t.started_at) : '')));
-
-    const stepsWrap = el('div', 'steps');
-    renderSteps(stepsWrap, (t && t.steps) || [], {
-      turn: t,
-      subagents: (t && t.subagents) || [],
-      prefix: sessionKey + '|t' + ti
-    });
-    turn.appendChild(stepsWrap);
-
-    if (t && t.conclusion){
-      const conc = el('div', 'conclusion-node');
-      conc.appendChild(el('span', 'cl', 'Conclusion'));
-      conc.appendChild(document.createTextNode(t.conclusion));
-      turn.appendChild(conc);
+    const ub = el('div', 'bubble user');
+    ub.appendChild(promptBlock(t && t.prompt, sessionKey + '|p' + ti));
+    tl.appendChild(ub);
+    if (t && t.started_at){
+      const turnNo = ((t.index !== undefined && t.index !== null)
+                      ? t.index : ti) + 1;
+      tl.appendChild(el('div', 'tl-meta',
+        'turn ' + turnNo +
+        ' · ' + fmtClock(t.started_at) + ' · ' + rel(t.started_at)));
     }
 
-    rail.appendChild(turn);
-  });
-  root.appendChild(rail);
+    const steps = (t && t.steps) || [];
+    if (steps.length){
+      const key = sessionKey + '|turn' + ti;
+      const open = turnExpanded(key, isLast);
+      const dur = turnDuration(t, turns[ti + 1] || null);
+      const label = open
+        ? '▾ ' + steps.length + ' 步'
+        : '已处理 ' + steps.length + ' 步' +
+          (dur ? ' · 用时 ' + fmtDur(dur) : '') + ' ▸';
+      const tg = el('button', 'steps-toggle', label);
+      tg.addEventListener('click', () => {
+        toggleTurn(key, isLast);
+        renderDetail();
+      });
+      tl.appendChild(tg);
+      if (open){
+        // lazily built only while expanded (large sessions stay cheap)
+        const wrap = el('div', 'chat-steps');
+        renderSteps(wrap, steps, {
+          turn: t,
+          subagents: (t && t.subagents) || [],
+          prefix: sessionKey + '|t' + ti
+        });
+        tl.appendChild(wrap);
+      }
+    }
 
-  main.scrollTop = scrollTop;
+    if (t && t.conclusion){
+      const ab = el('div', 'agent-msg');
+      ab.appendChild(mdRender(t.conclusion));
+      tl.appendChild(ab);
+    }
+  });
+  if (pendingSend && pendingSend.key === sessionKey){
+    tl.appendChild(el('div', 'agent-msg pending',
+      pendingSend.slash ? '命令已发送到终端（斜杠命令通常不会出现在对话日志里）'
+                        : '已发送，等待 agent…'));
+  }
+  root.appendChild(tl);
+
+  // persistent input nodes so the 3s poll doesn't eat keystrokes
+  if (!chatUI || chatUI.key !== sessionKey) chatUI = buildChatUI(sessionKey);
+  root.appendChild(chatUI.wrap);
+  updateChatUI(d);
+
+  // scroll behaviour: first open & own sends go to the bottom; a poll
+  // that finds the user at the bottom keeps them there; otherwise keep
+  // position and offer a "new messages" pill when content grew
+  const contentLen = turns.reduce(
+    (n, t) => n + 1 + (((t && t.steps) || []).length) +
+      ((t && t.conclusion) ? 1 : 0), 0);
+  const firstOpen = detailViewKey !== sessionKey;
+  const grew = !firstOpen && contentLen > detailContentLen;
+  detailViewKey = sessionKey;
+  detailContentLen = contentLen;
+
+  if (firstOpen || (pendingSend && pendingSend.key === sessionKey) || wasNear){
+    main.scrollTop = main.scrollHeight;
+    hideNewMsg();
+  } else {
+    main.scrollTop = prevScroll;
+    if (grew) showNewMsg();
+  }
 }
 
 /* ================= hosts panel ================= */
@@ -1681,14 +1823,25 @@ function updateRoute(){
       apiPost(sessionApi(route.host, route.tool, route.id, 'seen'), {});
     }
     workflow = null;
+    hideNewMsg();
     renderDetail();
     loadDetail();
   }else{
+    hideNewMsg();
     renderBoard();
   }
 }
 
 window.addEventListener('hashchange', updateRoute);
+
+$('newmsg').addEventListener('click', () => {
+  const m = $('main');
+  m.scrollTop = m.scrollHeight;
+  hideNewMsg();
+});
+$('main').addEventListener('scroll', () => {
+  if (route.view === 'detail' && nearBottomPx()) hideNewMsg();
+});
 
 /* ================= boot & polling ================= */
 

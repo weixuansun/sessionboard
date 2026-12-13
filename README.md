@@ -82,12 +82,21 @@ On API errors the last good text is kept and surfaced with
 
 ## Chat control (optional, on by default)
 
-The workflow view (`#/s/<tool>/<id>`) opens on a **chat tab** (对话 |
-流程图 toggle): user prompts and assistant replies as bubbles, tool steps
-folded between them ("▸ N 步工具调用", click to expand). A message box at
-the bottom (Ctrl/Cmd+Enter or 发送) delivers a prompt to that session.
-New messages appear through normal log polling; a pending bubble shows
-until the log reflects the sent message.
+The session view (`#/s/<tool>/<id>`) is one **unified timeline**: each
+turn shows the user's prompt as a right-aligned chat bubble, the turn's
+tool steps as workflow nodes on a vertical rail (grouped folds like
+"Wrote 14 files", subagent branches), and the assistant's reply as a
+left-aligned, readable markdown text block (Codex-app style; bold,
+italic, inline/fenced code, headings and lists). The latest turn is
+expanded by default; finished older turns fold into a one-line
+"已处理 N 步 · 用时 … ▸" row (your choices survive the 3 s
+poll, and step nodes are built lazily only when expanded). A compact
+header carries What it's doing / Where it is / Latest conclusion (plus
+the AI summary when enabled), all truncated and expandable. New events
+auto-scroll only when you're already near the bottom; otherwise a
+floating "↓ 新消息" pill appears. A message box at the bottom
+(Ctrl/Cmd+Enter or 发送) delivers a prompt to that session; a pending
+bubble shows until the log reflects the sent message.
 
 **Delivery channels** (picked automatically per session):
 
