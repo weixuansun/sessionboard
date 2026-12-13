@@ -1,3 +1,6 @@
+import atexit
+import shutil
+import tempfile
 import threading
 
 from sessionboard.remote import (Hub, RemoteHost, build_ssh_argv,
@@ -8,6 +11,10 @@ ENTRY = {"name": "gpu1", "alias": "gpu1", "hostname": None, "user": "box",
          "no_full_access": False, "enabled": True}
 
 VER = "abcdef123456"
+
+# RemoteHost creates <state_dir>/ssh; keep that out of a fixed /tmp path
+STATE_DIR = tempfile.mkdtemp(prefix="sb-test-")
+atexit.register(shutil.rmtree, STATE_DIR, True)
 
 
 class R:
@@ -53,7 +60,7 @@ def make_host(runner, tunnels=None, http=None, clock=None, sleeper=None,
               free_port=None, entry=None):
     tunnels = tunnels if tunnels is not None else []
     return RemoteHost(
-        entry or dict(ENTRY), "/tmp/sb-state", ssh_bin="ssh",
+        entry or dict(ENTRY), STATE_DIR, ssh_bin="ssh",
         runner=runner,
         popen_factory=lambda argv, **kw: tunnels.append(
             FakeTunnel(argv, **kw)) or tunnels[-1],
