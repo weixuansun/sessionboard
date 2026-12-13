@@ -1,9 +1,13 @@
 # sessionboard
 
-A local, **read-only** web dashboard that observes running coding-agent CLI
-sessions — Claude Code, Codex CLI, and Kimi Code — by reading their local
-log files. The agents keep running in their own terminals; sessionboard
-only reads the logs. No sending prompts, no fork/merge.
+A local web dashboard of coding-agent CLI sessions — Claude Code, Codex
+CLI, and Kimi Code. Active sessions show as cards, history sits in a
+sidebar, and each session opens as one Codex-style timeline (chat plus
+inline workflow steps). From a session you can send prompts to the agent
+(chat control via tmux or headless resume, with an optional full-access
+toggle and slash-command popup; `--no-send` makes it fully read-only).
+A hub mode lets one instance (e.g. on a Mac) add SSH dev machines from
+the UI and show their sessions too.
 
 Pure Python 3 standard library (no pip dependencies at runtime) plus one
 self-contained HTML/JS/CSS page (no build step, no CDN, no external
@@ -11,8 +15,30 @@ requests — works on machines with no internet).
 
 ## Quick start
 
+Works on macOS and Linux with Python 3.8+ (standard library only, so no
+runtime pip dependencies and no install step):
+
 ```sh
+git clone https://github.com/weixuansun/sessionboard.git
+cd sessionboard
 python3 -m sessionboard                      # http://127.0.0.1:8765
+```
+
+Startup prints the ready-to-open URL including the access token, e.g.
+`http://127.0.0.1:8765/?token=...`. On later starts the same token is
+reused from `~/.sessionboard/token`; print the URL again with
+`echo "http://127.0.0.1:8765/?token=$(cat ~/.sessionboard/token)"`.
+
+Optional: run the test suite (needs pytest):
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install pytest
+.venv/bin/pytest -q
+```
+
+Other ways to start:
+
+```sh
 python3 -m sessionboard --host 0.0.0.0       # reachable from your LAN
 python3 -m sessionboard --demo               # bundled fixture sessions
 ```
