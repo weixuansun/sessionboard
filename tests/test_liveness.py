@@ -91,3 +91,70 @@ def test_processes_cached():
     lv.processes()
     lv.processes()
     assert len(calls) == 1
+
+
+# -------------------------------------------------------------- PsSource
+
+from sessionboard.liveness import PsSource, _tool_for_cmdline
+
+PS_OUT = """\
+  501   1  /sbin/launchd
+  700 501  node /usr/local/bin/claude --resume abc-123
+  701 501  /opt/kimi-code/bin/kimi-code -S session_k-9
+  702 501  codex exec --sandbox read-only
+  703 501  grep claude
+  704 501  python3 -m sessionboard
+"""
+
+
+class FakeRunner:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv):
+        self.calls.append(argv)
+        if argv[0] == "ps":
+            return type("R", (), {"stdout": PS_OUT})()
+        if argv[0] == "lsof":
+            return type("R", (), {"stdout": "p%s\nn/work/proj\n" %
+                                    argv[argv.index("-p") + 1]})()
+        raise AssertionError(argv)
+
+
+def test_tool_for_cmdline_interpreter():
+    assert _tool_for_cmdline("node /usr/local/bin/claude --resume x") == \
+        "claude"
+    assert _tool_for_cmdline("/usr/bin/claude") == "claude"
+    assert _tool_for_cmdline("kimi-code -S x") == "kimi"
+    assert _tool_for_cmdline("python3 -m sessionboard") is None
+    assert _tool_for_cmdline("") is None
+
+
+def test_pssource_scan_and_ppid():
+    src = PsSource(runner=FakeRunner())
+    procs = dict(src.scan())
+    assert procs[700] == "node /usr/local/bin/claude --resume abc-123"
+    assert src.ppid_of(700) == 501
+    assert src.ppid_of(501) == 1
+
+
+def test_pssource_cwd_via_lsof():
+    src = PsSource(runner=FakeRunner())
+    assert src.cwd_of(700) == "/work/proj"
+
+
+def test_liveness_over_pssource_matches_sessions():
+    src = PsSource(runner=FakeRunner())
+    lv = Liveness(source=src)
+    sessions = [
+        {"tool": "claude", "id": "abc-123", "cwd": "/work/proj",
+         "updated_at": 1},
+        {"tool": "kimi", "id": "session_k-9", "cwd": "/work/proj",
+         "updated_at": 1},
+        {"tool": "codex", "id": "codex-1", "cwd": "/work/proj",
+         "updated_at": 1},
+    ]
+    alive = lv.alive_ids(sessions)
+    assert ("claude", "abc-123") in alive      # id in cmdline
+    assert ("kimi", "session_k-9") in alive
+    assert ("codex", "codex-1") in alive       # cwd match

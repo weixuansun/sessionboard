@@ -35,6 +35,10 @@ from typing import Callable, Optional
 TOOL_NAMES = {"claude": "claude", "codex": "codex",
               "kimi": "kimi", "kimi-code": "kimi"}
 
+# interpreter argv0s: the real tool is the next argument
+# (e.g. "node /usr/local/bin/claude")
+_INTERPRETERS = ("node", "python", "python3")
+
 CACHE_TTL_S = 2.0
 
 
@@ -54,68 +58,127 @@ def _tool_for_argv0(argv0: str) -> Optional[str]:
     return None
 
 
-def _proc_scan() -> list:
-    """Linux: read the process table straight from /proc."""
-    out = []
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as f:
-                raw = f.read()
-        except OSError:
-            continue
-        if not raw:
-            continue
-        argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
-        if not argv:
-            continue
-        tool = _tool_for_argv0(argv[0])
-        if tool:
-            out.append((int(entry), " ".join(argv)))
-    return out
-
-
-def _ps_scan() -> list:
-    """macOS / fallback: ps -eo pid,command."""
-    try:
-        res = subprocess.run(["ps", "-eo", "pid,command"], capture_output=True,
-                             text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    out = []
-    for line in res.stdout.splitlines()[1:]:
-        line = line.strip()
-        if not line:
-            continue
-        pid_s, _, cmd = line.partition(" ")
-        try:
-            pid = int(pid_s)
-        except ValueError:
-            continue
-        argv = cmd.split()
-        if argv and _tool_for_argv0(argv[0]):
-            out.append((pid, cmd))
-    return out
-
-
-def _proc_cwd(pid: int) -> Optional[str]:
-    try:
-        return os.readlink(f"/proc/{pid}/cwd")
-    except OSError:
+def _tool_for_cmdline(cmdline: str) -> Optional[str]:
+    """Tool for a full command line, unwrapping interpreter launches
+    like `node /usr/local/bin/claude`."""
+    parts = cmdline.split()
+    if not parts:
         return None
-
-
-def _lsof_cwd(pid: int) -> Optional[str]:
-    try:
-        res = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
-                             capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for line in res.stdout.splitlines():
-        if line.startswith("n") and len(line) > 1:
-            return line[1:]
+    tool = _tool_for_argv0(parts[0])
+    if tool:
+        return tool
+    if os.path.basename(parts[0]).lower() in _INTERPRETERS and \
+            len(parts) > 1:
+        return _tool_for_argv0(parts[1])
     return None
+
+
+class ProcessSource:
+    """Process table access (Linux /proc or ps/lsof on macOS/BSD)."""
+
+    def scan(self):
+        """[(pid, cmdline)] for all processes."""
+        raise NotImplementedError
+
+    def cwd_of(self, pid):
+        raise NotImplementedError
+
+    def ppid_of(self, pid):
+        raise NotImplementedError
+
+
+class LinuxProcSource(ProcessSource):
+    """Reads /proc directly; no subprocess spawning."""
+
+    def scan(self):
+        out = []
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as f:
+                    raw = f.read()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            argv = [a.decode("utf-8", "replace")
+                    for a in raw.split(b"\0") if a]
+            if argv:
+                out.append((int(entry), " ".join(argv)))
+        return out
+
+    def cwd_of(self, pid):
+        try:
+            return os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            return None
+
+    def ppid_of(self, pid):
+        try:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8",
+                      errors="replace") as f:
+                data = f.read()
+            rparen = data.rfind(")")
+            parts = data[rparen + 2:].split()
+            return int(parts[1])
+        except (OSError, ValueError, IndexError):
+            return None
+
+
+class PsSource(ProcessSource):
+    """macOS / BSD: ps for the process list + parents, lsof for cwd."""
+
+    def __init__(self, runner=None):
+        # runner(argv) -> object with .stdout; injectable for tests
+        self._runner = runner or (
+            lambda argv: subprocess.run(argv, capture_output=True,
+                                        text=True, timeout=10))
+        self._ppid_map = {}
+        self._map_at = 0.0
+
+    def scan(self):
+        out = []
+        ppids = {}
+        try:
+            res = self._runner(["ps", "-axo", "pid=,ppid=,command="])
+        except (OSError, subprocess.SubprocessError):
+            return out
+        for line in res.stdout.splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) < 3:
+                continue
+            try:
+                pid, ppid = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+            ppids[pid] = ppid
+            out.append((pid, parts[2]))
+        self._ppid_map = ppids
+        self._map_at = time.monotonic()
+        return out
+
+    def ppid_of(self, pid):
+        if time.monotonic() - self._map_at > 30 or pid not in self._ppid_map:
+            self.scan()                     # refresh the parent map
+        return self._ppid_map.get(pid)
+
+    def cwd_of(self, pid):
+        try:
+            res = self._runner(
+                ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"])
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for line in res.stdout.splitlines():
+            if line.startswith("n") and len(line) > 1:
+                return line[1:]
+        return None
+
+
+def default_source():
+    if platform.system() == "Linux" and os.path.isdir("/proc"):
+        return LinuxProcSource()
+    return PsSource()
 
 
 class Liveness:
@@ -124,24 +187,23 @@ class Liveness:
     def __init__(self,
                  ps_provider: Optional[Callable] = None,
                  cwd_resolver: Optional[Callable] = None,
+                 source: Optional[ProcessSource] = None,
                  cache_ttl: float = CACHE_TTL_S,
                  enabled: bool = True):
         self.enabled = enabled
         self._cache_ttl = cache_ttl
         self._cache_at = 0.0
         self._cache: list = []
-        if ps_provider is not None:
+        if source is not None:
+            self._ps = source.scan
+            self._cwd = source.cwd_of
+        elif ps_provider is not None:
             self._ps = ps_provider
-        elif platform.system() == "Linux" and os.path.isdir("/proc"):
-            self._ps = _proc_scan
+            self._cwd = cwd_resolver or default_source().cwd_of
         else:
-            self._ps = _ps_scan
-        if cwd_resolver is not None:
-            self._cwd = cwd_resolver
-        elif platform.system() == "Linux" and os.path.isdir("/proc"):
-            self._cwd = _proc_cwd
-        else:
-            self._cwd = _lsof_cwd
+            src = default_source()
+            self._ps = src.scan
+            self._cwd = src.cwd_of
 
     def processes(self) -> list:
         """All live agent CLI processes (cached for ~cache_ttl seconds)."""
@@ -155,8 +217,7 @@ class Liveness:
         for pid, cmdline in self._ps():
             if pid == self_pid:
                 continue
-            argv0 = cmdline.split(" ", 1)[0]
-            tool = _tool_for_argv0(argv0)
+            tool = _tool_for_cmdline(cmdline)
             if not tool:
                 continue
             procs.append(Proc(pid=pid, tool=tool, cmdline=cmdline,

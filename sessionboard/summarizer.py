@@ -69,41 +69,53 @@ def default_transport(api_key, model, base_url, messages, timeout_s):
     return str(content).strip()
 
 
+def _get(x, key, default=None):
+    if isinstance(x, dict):
+        return x.get(key, default)
+    return getattr(x, key, default)
+
+
+def _steps_of(turn):
+    return _get(turn, "steps") or []
+
+
 def build_excerpt(first_prompt, turns, last_n=12, step_chars=100,
                   max_chars=4000, state=None):
     """Bounded model input: first prompt, the latest user prompt (when it
-    differs), the last N step labels, and the latest assistant reply."""
+    differs), the last N step labels, and the latest assistant reply.
+    Accepts Turn objects or plain dicts (remote sessions)."""
     turns = list(turns or [])
-    steps = [st for t in turns for st in getattr(t, "steps", [])]
+    steps = [st for t in turns for st in _steps_of(t)]
     recent = steps[-last_n:]
     lines = ["目标: " + (first_prompt or "").strip()[:500]]
     last = turns[-1] if turns else None
-    last_prompt = (getattr(last, "prompt", "") or "").strip()
-    if last is not None and len(turns) > 1 and last_prompt and             last_prompt != (first_prompt or "").strip():
+    last_prompt = (_get(last, "prompt", "") or "").strip()
+    if last is not None and len(turns) > 1 and last_prompt and \
+            last_prompt != (first_prompt or "").strip():
         lines.append("最新指令: " + last_prompt[:500])
     if state:
         lines.append("当前状态: " + str(state))
     lines.append("最近步骤:")
     for st in recent:
-        label = getattr(st, "label", "") or ""
+        label = _get(st, "label", "") or ""
         lines.append("- " + label[:step_chars])
     if not recent:
         lines.append("- (暂无工具步骤)")
-    conclusion = (getattr(last, "conclusion", "") or "").strip()
+    conclusion = (_get(last, "conclusion", "") or "").strip()
     if conclusion:
         lines.append("最新回复: " + conclusion[:500])
     return NL.join(lines)[:max_chars]
 
 
 def step_count(turns):
-    return sum(len(getattr(t, "steps", []) or []) for t in (turns or []))
+    return sum(len(_steps_of(t)) for t in (turns or []))
 
 
 def step_key_for(tool, session_id, turns):
     """Changes when the session has new steps, a new turn, or its latest
     turn gains a reply (so a no-tool answer still triggers a refresh)."""
     turns = list(turns or [])
-    replied = 1 if turns and (getattr(turns[-1], "conclusion", "") or
+    replied = 1 if turns and (_get(turns[-1], "conclusion", "") or
                               "").strip() else 0
     return f"{tool}:{session_id}:{step_count(turns)}.{len(turns)}.{replied}"
 
@@ -265,6 +277,10 @@ class Summarizer:
             try:
                 with self._lock:
                     self._inflight += 1
+                # excerpt may be a callable (built lazily in the worker,
+                # e.g. fetching a remote session through the tunnel)
+                if callable(excerpt):
+                    excerpt = excerpt()
                 messages = [{"role": "system", "content": SYSTEM_PROMPT},
                             {"role": "user", "content": excerpt}]
                 try:

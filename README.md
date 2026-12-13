@@ -280,6 +280,89 @@ non-loopback IP and hostname, plus an SSH-tunnel hint.
   fully trusted network (a loud warning is printed). State-changing POSTs
   reject cross-origin requests. The token never appears in access logs.
 
+## Multi-host (hub) mode
+
+Run ONE sessionboard on your workstation (the hub, e.g. a Mac) and add
+SSH dev machines in the web UI ("主机" panel): their sessions show up on
+the same canvas with a host chip, and chat control works for them too.
+
+**How it works** (per host, all over the system `ssh`, argv only, no
+shell, `BatchMode=yes` — keys / ssh-agent only, no passwords):
+
+1. **检查远端** — require python3 ≥ 3.8.
+2. **部署** — the local package version (sha256 over the package files)
+   is compared to the remote `~/.sessionboard/app/VERSION`; on mismatch
+   an in-memory tar.gz of the package is streamed over ssh and swapped
+   in atomically (`app.new` → `app`).
+3. **启动远端 agent** — a remote sessionboard is started (or reused if a
+   current-version one is alive) with
+   `nohup python3 -m sessionboard --host 127.0.0.1 --port 0 --port-file …
+   --no-summary [--no-send] [--no-full-access]`. nohup means it survives
+   tunnel drops and serves the next connect; the hub only stops it when
+   you 删除 the host.
+4. **读取令牌** — the remote token is read once and kept in memory only
+   (never logged, never in any API response).
+5. **建立隧道** — `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`; the
+   hub waits for the remote's unauthenticated `/healthz` (which returns
+   only `{"ok":true}`).
+
+`ControlMaster=auto`/`ControlPersist=120` (socket under
+`<state dir>/ssh/`, created 0700) is used for the short bootstrap
+commands so they share one TCP/auth handshake. The `-N -L` tunnel is a
+**separate, non-multiplexed** ssh (`ControlMaster=no`, `ControlPath=none`,
+`ServerAliveInterval=15`): a multiplexed `-N` client hands the forward to
+the master and exits at once, so the hub could not watch the tunnel
+process. Polling goes over the tunnel (plain HTTP), so it never
+re-handshakes. A per-host poller
+caches `/api/sessions`; drops flip the host to 错误 and it auto-reconnects
+with exponential backoff (2s → 60s cap). Per-host flags at add time:
+只读 (remote `--no-send`) and 禁用完全权限 (remote `--no-full-access`).
+All remote `control` objects are produced by the remote and passed
+through unchanged.
+
+**Security:** the remote agent binds 127.0.0.1 — it is only reachable
+through the tunnel, and the hub authenticates upstream with the remote
+token. Everything still requires the hub's own token. Host keys use
+`StrictHostKeyChecking=accept-new` (trust on first use). AI summaries
+are generated **on the hub only** (the DeepSeek key never leaves it);
+remote agents run with `--no-summary`.
+
+**Flags:** `--no-hosts` (disable hub mode), `--ssh-bin`,
+`--ssh-config` (host suggestions in the add-host form). New:
+`--port-file FILE` (write the bound port; used by the remote bootstrap
+with `--port 0`).
+
+**Troubleshooting (shown per host in the UI):** 认证失败：需要密钥或
+ssh-agent（不支持密码登录）· 找不到主机 · 连不上 host:port（拒绝连接/超时）
+· 连接被关闭（没有可用的 ssh 服务）· 主机密钥校验失败（known_hosts 不匹配）· 远端没有 python3 (>=3.8) ·
+远端 agent 启动超时 (see `~/.sessionboard/agent/agent.log` on the remote).
+
+**Bootstrap details found during live testing:** the start command
+`cd`s first and backgrounds only the `nohup` command (backgrounding a
+`mkdir && cd && nohup …` list keeps ssh's stdout open, so ssh never
+returns); the stop step also deletes the old `agent.port` so a restart
+never reads the previous agent's port. Hub mode does not depend on
+`--port` being free: the bound port is read from `--port-file`.
+
+**Limits:** do not add two hosts that reach the *same remote account*
+(e.g. an ssh-config alias and the same user@host:port): they share
+`~/.sessionboard/agent` and the shared ControlMaster socket, so they can
+restart each other's agent. Removing a host stops the agent but leaves
+`~/.sessionboard/` (app, token file 0600) on the remote; delete it by
+hand if you want.
+
+**macOS notes:** the hub's local liveness uses `ps`/`lsof` (no /proc)
+via a `ProcessSource` abstraction (Linux keeps reading /proc); the tmux
+pane walk uses the ps parent map there. Interpreter launches like
+`node /usr/local/bin/claude` are recognized.
+
+**API additions:** `GET /api/hosts`, `GET /api/ssh-config-hosts`,
+`POST /api/hosts`, `POST /api/hosts/<name>/connect|disconnect|reconnect|remove`,
+host-prefixed mirrors of every session route
+(`/api/hosts/<host>/sessions/...`, `/api/hosts/<host>/settings/full-access`;
+`local` means this machine), `GET /healthz` (unauthenticated, no data).
+`/api/sessions` gains per-session `"host"` and top-level `"hosts"`.
+
 ## API
 
 - `GET /api/sessions` — `{liveness, now, unread_hours, sessions:[summary + state + alive]}`

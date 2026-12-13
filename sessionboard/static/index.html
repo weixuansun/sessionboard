@@ -58,7 +58,12 @@ input{font:inherit}
 .chip.running{color:var(--green);border-color:#234a30}
 .chip.idle{color:var(--muted)}
 .chip.unread{color:var(--accent);border-color:#2b3a55}
-#updated{margin-left:auto;font-size:11.5px;color:var(--faint);white-space:nowrap}
+#updated{font-size:11.5px;color:var(--faint);white-space:nowrap}
+#hosts-btn{
+  height:30px;padding:0 12px;border:1px solid var(--border);border-radius:6px;
+  color:var(--muted);font-size:12px;margin-left:auto;
+}
+#hosts-btn:hover{color:var(--text);border-color:var(--border2)}
 
 /* ---------- connection banner ---------- */
 #connbanner{
@@ -346,6 +351,70 @@ body.sb-collapsed #sidebar{display:none}
 .slash-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--accent);flex:0 0 auto}
 .slash-desc{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
+/* ---------- host chips & filter ---------- */
+.host-chip{
+  font-size:10px;padding:1px 7px;border-radius:10px;white-space:nowrap;
+  border:1px solid var(--border);color:var(--faint);background:var(--panel2);
+}
+.host-chip.remote{color:var(--accent);border-color:#2b3a55;background:#16202f}
+#host-filters{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.hfilter{
+  font-size:11.5px;padding:2px 10px;border-radius:20px;border:1px solid var(--border);
+  color:var(--muted);background:var(--panel2);white-space:nowrap;
+}
+.hfilter:hover{color:var(--text);border-color:var(--border2)}
+.hfilter.active{color:var(--accent);border-color:var(--accent);background:#16202f}
+
+/* ---------- hosts panel ---------- */
+#hosts-panel{
+  position:fixed;top:52px;right:0;bottom:0;width:340px;z-index:60;
+  background:var(--panel);border-left:1px solid var(--border);
+  box-shadow:-6px 0 24px rgba(0,0,0,.5);overflow-y:auto;padding:14px;
+}
+.hp-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.hp-title{font-size:13px;font-weight:650}
+.hp-close{font-size:16px;color:var(--muted);padding:0 4px}
+.hp-close:hover{color:var(--text)}
+.hrow{
+  display:flex;align-items:flex-start;gap:9px;padding:9px 10px;
+  border:1px solid var(--border);border-radius:8px;margin-bottom:8px;
+}
+.hdot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;margin-top:5px}
+.hdot.connected{background:var(--green)}
+.hdot.connecting{background:var(--gold);animation:pulse 1.6s ease-in-out infinite}
+.hdot.error{background:#f0a8ad}
+.hdot.disconnected{background:var(--faint)}
+.hrow-body{flex:1;min-width:0}
+.hrow-name{font-size:12.5px;font-weight:650;word-break:break-all}
+.hrow-label{color:var(--faint);font-weight:400;font-size:11.5px}
+.hrow-status{font-size:11px;color:var(--faint);margin-top:2px;word-break:break-all}
+.hrow-acts{display:flex;gap:5px;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end;max-width:110px}
+.hact{
+  font-size:11px;color:var(--muted);border:1px solid var(--border);
+  border-radius:4px;padding:2px 8px;
+}
+.hact:hover{color:var(--text);border-color:var(--border2);background:var(--panel2)}
+.hact:disabled{opacity:.45;cursor:default}
+.ah-wrap{margin-top:14px;border-top:1px solid var(--border);padding-top:12px}
+.ah-toggle{font-size:12px;color:var(--accent);padding:0}
+.ah-toggle:hover{text-decoration:underline}
+.ah-form{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.ah-form input,.ah-form select{
+  width:100%;background:var(--bg);border:1px solid var(--border);border-radius:6px;
+  color:var(--text);padding:6px 10px;font-size:12.5px;outline:none;
+}
+.ah-form input:focus,.ah-form select:focus{border-color:var(--accent)}
+.ah-form input:disabled{opacity:.5}
+.ah-cbs{display:flex;gap:14px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.ah-cbs label{display:flex;align-items:center;gap:5px;cursor:pointer}
+.ah-submit{
+  background:var(--accent);color:#0b1020;font-weight:650;border-radius:6px;
+  padding:6px 0;font-size:12.5px;
+}
+.ah-submit:disabled{opacity:.45;cursor:default}
+.ah-err{color:#f0a8ad;font-size:12px}
+.ah-note{font-size:11px;color:var(--faint)}
+
 /* ---------- unauthorized ---------- */
 #unauthorized{
   position:fixed;inset:0;z-index:200;background:var(--bg);
@@ -381,6 +450,7 @@ body.sb-collapsed #sidebar{display:none}
   <h1>session<span class="dot">board</span></h1>
   <span class="badge liveness" id="liveness">—</span>
   <div id="chips"></div>
+  <button id="hosts-btn" title="主机管理">主机</button>
   <span id="updated">not yet updated</span>
 </header>
 
@@ -395,10 +465,13 @@ body.sb-collapsed #sidebar{display:none}
     <div id="sb-list"></div>
   </aside>
   <main id="main">
+    <div id="host-filters" hidden></div>
     <div id="board"></div>
     <div id="detail" hidden></div>
   </main>
 </div>
+
+<div id="hosts-panel" hidden></div>
 
 <div id="unauthorized" hidden>
   <div class="box">
@@ -520,6 +593,10 @@ let searchText = '';
 let detailTab = 'chat';         // 'chat' | 'flow'
 let pendingSend = null;         // {key, prompt, turns} awaiting agent reply
 let chatUI = null;              // persistent chat input DOM (per session)
+let hostFilter = localStorage.getItem('sb-host-filter') || 'all';
+let hostsOpen = false;          // hosts panel visible
+let hostsPanelUI = null;        // built-once hosts panel DOM refs
+let sshHosts = null;            // ssh-config suggestions (null = not fetched yet)
 
 function aiEnabled(){ return !!(board && board.summary && board.summary.enabled); }
 
@@ -584,6 +661,7 @@ async function loadBoard(){
     renderHeader();
     renderBoard();
     renderSidebar();
+    if (hostsOpen && hostsPanelUI) renderHostList();
   }catch(e){
     if (e.message !== 'unauthorized') connLost();
   }
@@ -592,10 +670,10 @@ async function loadBoard(){
 async function loadDetail(){
   if (route.view !== 'detail') return;
   try{
-    const d = await apiGet('/api/sessions/' + encodeURIComponent(route.tool) + '/' + encodeURIComponent(route.id));
+    const d = await apiGet(sessionApi(route.host, route.tool, route.id));
     // drop the pending bubble once the log shows the sent message
     if (pendingSend){
-      const key = route.tool + '/' + route.id;
+      const key = sessionKeyOf(route.host, route.tool, route.id);
       if (pendingSend.key !== key){
         pendingSend = null;
       } else {
@@ -667,15 +745,66 @@ function statusPill(state){
   return el('span', 'pill ' + (state || 'idle'), STATE_LABEL[state] || state || 'unknown');
 }
 
+function hostChip(host){
+  const local = !host || host === 'local';
+  return el('span', 'host-chip' + (local ? '' : ' remote'), local ? '本机' : host);
+}
+
+function sessionApi(host, tool, id, suffix){
+  return '/api/hosts/' + encodeURIComponent(host || 'local') +
+    '/sessions/' + encodeURIComponent(tool) + '/' + encodeURIComponent(id) +
+    (suffix ? '/' + suffix : '');
+}
+
+function sessionKeyOf(host, tool, id){
+  return (host || 'local') + '/' + tool + '/' + id;
+}
+
 function sessionPath(s){
-  return '#/s/' + encodeURIComponent(s.tool) + '/' + encodeURIComponent(s.id);
+  return '#/s/' + encodeURIComponent(s.host || 'local') + '/' +
+    encodeURIComponent(s.tool) + '/' + encodeURIComponent(s.id);
+}
+
+function hostFilterValid(){
+  if (hostFilter === 'all' || hostFilter === 'local') return;
+  const hosts = (board && board.hosts) || [];
+  if (!hosts.some(h => h && h.name === hostFilter)){
+    hostFilter = 'all';
+    localStorage.setItem('sb-host-filter', 'all');
+  }
+}
+
+function matchesHost(s){
+  return hostFilter === 'all' || (s.host || 'local') === hostFilter;
+}
+
+function renderHostFilters(){
+  const row = $('host-filters');
+  hostFilterValid();
+  const hosts = (board && board.hosts) || [];
+  const entries = [['all', '全部'], ['local', '本机']];
+  hosts.forEach(h => {
+    if (h && h.name && h.name !== 'local') entries.push([h.name, h.name]);
+  });
+  row.replaceChildren();
+  entries.forEach(([val, label]) => {
+    const c = el('button', 'hfilter' + (hostFilter === val ? ' active' : ''), label);
+    c.addEventListener('click', () => {
+      hostFilter = val;
+      localStorage.setItem('sb-host-filter', val);
+      renderBoard();
+      renderSidebar();
+    });
+    row.appendChild(c);
+  });
 }
 
 function renderBoard(){
   const root = $('board');
+  renderHostFilters();
   const sessions = (board && board.sessions) || [];
   const cards = sessions
-    .filter(s => s.state !== 'history' || s.pinned)
+    .filter(s => (s.state !== 'history' || s.pinned) && matchesHost(s))
     .sort((a, b) => stateRank(a) - stateRank(b) || (b.updated_at || 0) - (a.updated_at || 0));
 
   root.replaceChildren();
@@ -691,6 +820,7 @@ function renderBoard(){
 
     const top = el('div', 'card-top');
     top.appendChild(toolBadge(s.tool));
+    top.appendChild(hostChip(s.host));
     top.appendChild(el('span', 'card-proj', s.project || s.cwd || '(unknown project)'));
     if (s.pinned) top.appendChild(el('span', 'pin-marker', '📌 pinned'));
     card.appendChild(top);
@@ -735,8 +865,7 @@ function renderBoard(){
     col.title = 'Collapse to history';
     col.addEventListener('click', ev => {
       ev.stopPropagation();
-      apiPost('/api/sessions/' + encodeURIComponent(s.tool) + '/' + encodeURIComponent(s.id) + '/collapse',
-        {value: true}).then(loadBoard);
+      apiPost(sessionApi(s.host, s.tool, s.id, 'collapse'), {value: true}).then(loadBoard);
     });
     bottom.appendChild(col);
     card.appendChild(bottom);
@@ -755,7 +884,7 @@ function renderSidebar(){
   list.replaceChildren();
 
   const sessions = (board && board.sessions) || [];
-  const hist = sessions.filter(s => s.state === 'history' && !s.pinned);
+  const hist = sessions.filter(s => s.state === 'history' && !s.pinned && matchesHost(s));
   $('sb-count').textContent = hist.length + (hist.length === 1 ? ' session' : ' sessions');
 
   const q = searchText.trim().toLowerCase();
@@ -803,13 +932,13 @@ function renderSidebar(){
         const body = el('div', 'si-body');
         body.appendChild(el('div', 'si-prompt', s.first_prompt || '—'));
         const meta = el('div', 'si-meta');
+        meta.appendChild(hostChip(s.host));
         meta.appendChild(el('span', null, rel(s.updated_at)));
         const pin = el('button', 'pin-btn', '↑ pin');
         pin.title = 'Pin back to canvas';
         pin.addEventListener('click', ev => {
           ev.stopPropagation();
-          apiPost('/api/sessions/' + encodeURIComponent(s.tool) + '/' + encodeURIComponent(s.id) + '/pin',
-            {value: true}).then(loadBoard);
+          apiPost(sessionApi(s.host, s.tool, s.id, 'pin'), {value: true}).then(loadBoard);
         });
         meta.appendChild(pin);
         body.appendChild(meta);
@@ -1013,8 +1142,8 @@ function buildChatUI(key){
     if (!text || btn.disabled) return;
     btn.disabled = true;
     err.hidden = true;
-    const r = await apiPost('/api/sessions/' + encodeURIComponent(route.tool) +
-      '/' + encodeURIComponent(route.id) + '/send', {prompt: text});
+    const r = await apiPost(sessionApi(route.host, route.tool, route.id, 'send'),
+      {prompt: text});
     btn.disabled = false;
     if (r && r.ok){
       pendingSend = {key, prompt: text, at: Date.now(),
@@ -1100,7 +1229,8 @@ function renderFaRow(d){
       cb.checked = false;
       return;
     }
-    apiPost('/api/settings/full-access', {tool: d.tool, enabled: on})
+    apiPost('/api/hosts/' + encodeURIComponent(route.host || 'local') + '/settings/full-access',
+      {tool: d.tool, enabled: on})
       .then(r => {
         if (!r || !r.ok) cb.checked = !on;
         loadBoard();
@@ -1205,7 +1335,7 @@ function renderDetail(){
     return;
   }
   const d = workflow;
-  const sessionKey = (d.tool || route.tool) + '/' + (d.id || route.id);
+  const sessionKey = sessionKeyOf(d.host || route.host, d.tool || route.tool, d.id || route.id);
 
   const turns = d.turns || [];
   const lastTurn = turns.length ? turns[turns.length - 1] : null;
@@ -1216,6 +1346,7 @@ function renderDetail(){
   head.appendChild(back);
   const title = el('div', 'detail-title');
   title.appendChild(toolBadge(d.tool));
+  title.appendChild(hostChip(d.host || route.host));
   title.appendChild(el('span', 'proj', d.project || d.cwd || '(unknown project)'));
   title.appendChild(statusPill(d.state));
   title.appendChild(el('span', 'sid', shortId(d.id)));
@@ -1311,23 +1442,243 @@ function renderDetail(){
   main.scrollTop = scrollTop;
 }
 
+/* ================= hosts panel ================= */
+
+function toggleHostsPanel(open){
+  hostsOpen = open === undefined ? !hostsOpen : open;
+  if (hostsOpen) renderHostsPanel();
+  $('hosts-panel').hidden = !hostsOpen;
+  if (hostsOpen && sshHosts === null){
+    apiGet('/api/ssh-config-hosts').then(d => {
+      sshHosts = (d && d.hosts) || [];
+      if (hostsOpen && hostsPanelUI) fillAliasOptions();
+    }).catch(() => { sshHosts = []; });
+  }
+}
+
+function hostStatusText(h){
+  if (h.state === 'connected') return '已连接 · ' + (h.session_count || 0) + ' 个会话';
+  if (h.state === 'connecting') return '连接中：' + (h.phase || '…');
+  if (h.state === 'error') return '错误：' + (h.error || '未知错误');
+  return '已断开';
+}
+
+function renderHostList(){
+  const list = hostsPanelUI.list;
+  list.replaceChildren();
+  const hosts = (board && board.hosts) || [];
+  hosts.forEach(h => {
+    if (!h || !h.name) return;
+    const row = el('div', 'hrow');
+    row.appendChild(el('span', 'hdot ' + (h.state || 'disconnected')));
+    const body = el('div', 'hrow-body');
+    const name = el('div', 'hrow-name', h.name);
+    if (h.label && h.label !== h.name)
+      name.appendChild(el('span', 'hrow-label', ' · ' + h.label));
+    body.appendChild(name);
+    body.appendChild(el('div', 'hrow-status',
+      h.name === 'local'
+        ? '本机 · ' + (h.session_count || 0) + ' 个会话'
+        : hostStatusText(h)));
+    row.appendChild(body);
+    if (h.name !== 'local'){
+      const acts = el('div', 'hrow-acts');
+      const act = (label, ep, confirmMsg) => {
+        const b = el('button', 'hact', label);
+        b.addEventListener('click', () => {
+          if (confirmMsg && !confirm(confirmMsg)) return;
+          b.disabled = true;
+          apiPost('/api/hosts/' + encodeURIComponent(h.name) + '/' + ep, {})
+            .then(loadBoard);
+        });
+        acts.appendChild(b);
+      };
+      if (h.state === 'disconnected' || h.state === 'error') act('连接', 'connect');
+      if (h.state === 'connected' || h.state === 'connecting') act('断开', 'disconnect');
+      act('重连', 'reconnect');
+      act('删除', 'remove',
+        '确定删除主机 ' + h.name + '？远端 agent 会被停止');
+      row.appendChild(acts);
+    }
+    list.appendChild(row);
+  });
+}
+
+function fillAliasOptions(){
+  const sel = hostsPanelUI.aliasSel;
+  sel.replaceChildren();
+  sel.appendChild(el('option', null, '（手动填写 user/host）'));
+  sel.options[0].value = '';
+  (sshHosts || []).forEach(sh => {
+    const o = el('option', null,
+      sh.alias + (sh.hostname ? '  →  ' +
+        (sh.user ? sh.user + '@' : '') + sh.hostname +
+        (sh.port ? ':' + sh.port : '') : ''));
+    o.value = sh.alias;
+    sel.appendChild(o);
+  });
+}
+
+function buildAddHostForm(){
+  const wrap = el('div', 'ah-wrap');
+  const toggle = el('button', 'ah-toggle', '＋ 添加主机');
+  const form = el('div', 'ah-form');
+  form.hidden = true;
+  toggle.addEventListener('click', () => { form.hidden = !form.hidden; });
+  wrap.appendChild(toggle);
+  wrap.appendChild(form);
+
+  const mkInput = (type, ph) => {
+    const i = document.createElement('input');
+    i.type = type;
+    i.placeholder = ph;
+    i.autocomplete = 'off';
+    return i;
+  };
+  const nameI = mkInput('text', '名称（必填，如 gpu-box）');
+  const aliasSel = document.createElement('select');
+  const userI = mkInput('text', '用户');
+  const hostI = mkInput('text', '主机名');
+  const portI = mkInput('number', '端口（默认 22）');
+  const jumpI = mkInput('text', '跳板机（可选，如 bastion）');
+
+  aliasSel.addEventListener('change', () => {
+    const sh = (sshHosts || []).find(x => x.alias === aliasSel.value);
+    const manual = !sh;
+    userI.disabled = hostI.disabled = portI.disabled = !manual;
+    if (sh){
+      userI.value = sh.user || '';
+      hostI.value = sh.hostname || '';
+      portI.value = sh.port || '';
+    }
+  });
+
+  const cbs = el('div', 'ah-cbs');
+  const roCb = document.createElement('input');
+  roCb.type = 'checkbox';
+  const faCb = document.createElement('input');
+  faCb.type = 'checkbox';
+  const roLbl = el('label', null);
+  roLbl.appendChild(roCb);
+  roLbl.appendChild(document.createTextNode('只读 (--no-send)'));
+  const faLbl = el('label', null);
+  faLbl.appendChild(faCb);
+  faLbl.appendChild(document.createTextNode('禁用完全权限'));
+  cbs.appendChild(roLbl);
+  cbs.appendChild(faLbl);
+
+  const err = el('div', 'ah-err');
+  err.hidden = true;
+  const submit = el('button', 'ah-submit', '添加');
+  submit.addEventListener('click', async () => {
+    err.hidden = true;
+    const name = nameI.value.trim();
+    if (!name){
+      err.textContent = '请填写名称';
+      err.hidden = false;
+      return;
+    }
+    const body = {name: name};
+    if (aliasSel.value){
+      body.alias = aliasSel.value;
+    } else {
+      if (!userI.value.trim() || !hostI.value.trim()){
+        err.textContent = '请填写用户和主机名，或选择一个 SSH 别名';
+        err.hidden = false;
+        return;
+      }
+      body.user = userI.value.trim();
+      body.hostname = hostI.value.trim();
+      const p = parseInt(portI.value, 10);
+      if (p > 0) body.port = p;
+    }
+    if (jumpI.value.trim()) body.jump = jumpI.value.trim();
+    if (roCb.checked) body.read_only = true;
+    if (faCb.checked) body.no_full_access = true;
+    submit.disabled = true;
+    const r = await apiPost('/api/hosts', body);
+    submit.disabled = false;
+    if (r && r.ok){
+      nameI.value = '';
+      aliasSel.value = '';
+      userI.value = ''; hostI.value = ''; portI.value = ''; jumpI.value = '';
+      userI.disabled = hostI.disabled = portI.disabled = false;
+      roCb.checked = false; faCb.checked = false;
+      loadBoard();
+    } else {
+      err.textContent = (r && r.error) || '添加失败：网络错误';
+      err.hidden = false;
+    }
+  });
+
+  form.appendChild(nameI);
+  form.appendChild(aliasSel);
+  form.appendChild(userI);
+  form.appendChild(hostI);
+  form.appendChild(portI);
+  form.appendChild(jumpI);
+  form.appendChild(cbs);
+  form.appendChild(submit);
+  form.appendChild(err);
+  form.appendChild(el('div', 'ah-note', '仅支持密钥 / ssh-agent 认证，不保存密码'));
+  return {wrap, aliasSel};
+}
+
+function renderHostsPanel(){
+  if (!hostsPanelUI){
+    const root = $('hosts-panel');
+    root.replaceChildren();
+    const head = el('div', 'hp-head');
+    head.appendChild(el('span', 'hp-title', '主机'));
+    const close = el('button', 'hp-close', '×');
+    close.addEventListener('click', () => toggleHostsPanel(false));
+    head.appendChild(close);
+    root.appendChild(head);
+    const list = el('div', 'hp-list');
+    root.appendChild(list);
+    const form = buildAddHostForm();
+    root.appendChild(form.wrap);
+    hostsPanelUI = {list, aliasSel: form.aliasSel};
+    fillAliasOptions();
+  }
+  renderHostList();
+}
+
+$('hosts-btn').addEventListener('click', ev => {
+  ev.stopPropagation();
+  toggleHostsPanel();
+});
+document.addEventListener('click', ev => {
+  if (!hostsOpen) return;
+  if (!$('hosts-panel').contains(ev.target) && ev.target !== $('hosts-btn'))
+    toggleHostsPanel(false);
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && hostsOpen) toggleHostsPanel(false);
+});
+
 /* ================= routing ================= */
 
 function updateRoute(){
   const h = location.hash || '';
-  const m = h.match(/^#\/s\/([^/]+)\/(.+)$/);
+  let m = h.match(/^#\/s\/([^/]+)\/([^/]+)\/(.+)$/);
   if (m){
-    route = {view: 'detail', tool: decodeURIComponent(m[1]), id: decodeURIComponent(m[2])};
+    route = {view: 'detail', host: decodeURIComponent(m[1]),
+             tool: decodeURIComponent(m[2]), id: decodeURIComponent(m[3])};
+  }else if ((m = h.match(/^#\/s\/([^/]+)\/(.+)$/))){
+    route = {view: 'detail', host: 'local',
+             tool: decodeURIComponent(m[1]), id: decodeURIComponent(m[2])};
   }else{
     route = {view: 'board'};
   }
   $('board').hidden = route.view !== 'board';
+  $('host-filters').hidden = route.view !== 'board';
   $('detail').hidden = route.view !== 'detail';
   if (route.view === 'detail'){
-    const key = route.tool + '/' + route.id;
+    const key = sessionKeyOf(route.host, route.tool, route.id);
     if (seenSentFor !== key){
       seenSentFor = key;
-      apiPost('/api/sessions/' + encodeURIComponent(route.tool) + '/' + encodeURIComponent(route.id) + '/seen', {});
+      apiPost(sessionApi(route.host, route.tool, route.id, 'seen'), {});
     }
     workflow = null;
     renderDetail();

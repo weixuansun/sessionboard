@@ -799,3 +799,18 @@ def test_tmux_allows_slash_command(tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+# ------------------------------------------------------------- port file
+
+def test_port_file_written(tmp_path):
+    import sessionboard.__main__ as m
+    httpd = build_server("127.0.0.1", 0, Dashboard(
+        {"claude": CLAUDE_ROOT}, StateStore(str(tmp_path / "s.json")),
+        liveness=None, now_fn=lambda: NOW), TOKEN)
+    try:
+        pf = tmp_path / "port"
+        m._write_port_file(str(pf), httpd.server_address[1])
+        assert int(pf.read_text()) == httpd.server_address[1]
+    finally:
+        httpd.server_close()

@@ -90,7 +90,8 @@ class Dashboard:
     """Scans session roots, caches summaries, applies liveness + state."""
 
     def __init__(self, roots: dict, store, liveness=None, now_fn=None,
-                 unread_hours=24.0, summarizer=None, controller=None):
+                 unread_hours=24.0, summarizer=None, controller=None,
+                 hub=None):
         self.roots = roots            # tool -> root dir
         self.store = store
         self.liveness = liveness      # Liveness or None (heuristic mode)
@@ -98,6 +99,7 @@ class Dashboard:
         self.unread_hours = float(unread_hours)
         self.summarizer = summarizer  # Summarizer (possibly disabled)
         self.controller = controller  # Controller (possibly disabled) or None
+        self.hub = hub                # Hub (multi-host) or None
         self._cache = {}              # path -> (mtime, size, Session)
         self._full_cache = {}         # path -> (mtime, size, Session+turns)
         self._lock = threading.Lock()
@@ -192,6 +194,132 @@ class Dashboard:
         sm.consider(s.tool, s.id, step_key, excerpt)
         return sm.view(s.tool, s.id, step_key)
 
+    def _ai_summary_remote(self, host, s):
+        """AI summary for a remote session: generated ON THE HUB (the key
+        never leaves it).  The remote full session is fetched lazily in
+        the summarizer worker thread, never in the poll path."""
+        sm = self.summarizer
+        if sm is None or not sm.enabled or self.hub is None or \
+                s.get("state") not in ACTIVE_STATES:
+            return None
+        tool_key = f"{host}:{s.get('tool')}"
+        step_key = (f"{tool_key}:{s.get('id')}:{s.get('updated_at')}-"
+                    f"{s.get('last_event_kind')}")
+
+        def excerpt_fn():
+            status, d = self.proxy(host, "GET",
+                                   f"/api/sessions/{s.get('tool')}/"
+                                   f"{s.get('id')}", timeout=20)
+            if status != 200:
+                raise RuntimeError("remote fetch failed")
+            return summarizer_mod.build_excerpt(
+                s.get("first_prompt"), d.get("turns") or [],
+                last_n=sm.last_n)
+
+        sm.consider(tool_key, s.get("id"), step_key, excerpt_fn)
+        return sm.view(tool_key, s.get("id"), step_key)
+
+    # -- hub (multi-host) ---------------------------------------------------
+
+    def hosts_info(self):
+        ctl = self.controller
+        local = {"name": "local", "label": "本机", "state": "connected",
+                 "phase": None, "error": None,
+                 "read_only": not bool(ctl and not ctl.disabled),
+                 "no_full_access": not bool(ctl and ctl.full_access_enabled),
+                 "connected_at": None,
+                 "session_count": len(self._summaries())}
+        hosts = [local]
+        if self.hub is not None:
+            hosts.extend(self.hub.hosts_info())
+        return {"hosts": hosts}
+
+    def ssh_suggestions(self):
+        if self.hub is None:
+            return {"hosts": []}
+        return {"hosts": self.hub.suggestions()}
+
+    def add_host(self, data):
+        if self.hub is None or not self.hub.enabled:
+            return 404, {"error": "多主机模式已禁用 (--no-hosts)"}
+        if not isinstance(data, dict):
+            return 400, {"error": "请求格式错误"}
+        entry, err = self.hub.add_host(data)
+        if err:
+            return 400, {"error": err}
+        return 200, {"ok": True, "host": entry}
+
+    def host_action(self, name, action):
+        if self.hub is None:
+            return 404, {"error": "多主机模式已禁用 (--no-hosts)"}
+        if action == "remove":
+            self.hub.remove_host(name)
+            return 200, {"ok": True}
+        if action in ("connect", "disconnect", "reconnect"):
+            err = self.hub.action(name, action)
+            if err:
+                return 404, {"error": err}
+            return 200, {"ok": True}
+        return 404, {"error": "未知操作"}
+
+    def proxy(self, host, method, path, body=None, timeout=10):
+        """Forward a request to a connected remote host."""
+        if self.hub is None:
+            return 404, {"error": "多主机模式已禁用 (--no-hosts)"}
+        r = self.hub.get(host)
+        if r is None:
+            return 404, {"error": f"未知主机 {host}"}
+        if r.state != "connected":
+            return 503, {"error": f"主机 {host} 未连接（{r.state}）"}
+        try:
+            return r.proxy(method, path, body=body, timeout=timeout)
+        except Exception:
+            return 502, {"error": "远端请求失败"}
+
+    def host_session_get(self, host, tool, sid):
+        if host == "local":
+            d = self.full(tool, sid)
+            if d is None:
+                return 404, {"error": "not found"}
+            self.store.mark_seen(tool, sid, self.now_fn())
+            return 200, d
+        return self.proxy(host, "GET", f"/api/sessions/{tool}/{sid}",
+                          timeout=15)
+
+    def host_session_post(self, host, tool, sid, action, body):
+        body = body if isinstance(body, dict) else {}
+        if host == "local":
+            if action == "seen":
+                self.store.mark_seen(tool, sid, self.now_fn())
+                return 200, {"ok": True}
+            if action == "collapse":
+                self.store.set_collapsed(tool, sid,
+                                         bool(body.get("value", True)))
+                return 200, {"ok": True}
+            if action == "pin":
+                self.store.set_pinned(tool, sid,
+                                      bool(body.get("value", True)))
+                return 200, {"ok": True}
+            if action == "send":
+                prompt = body.get("prompt")
+                return self.send(tool, sid,
+                                 prompt if isinstance(prompt, str) else "")
+            return 404, {"error": "not found"}
+        timeout = 20 if action == "send" else 10
+        return self.proxy(host, "POST",
+                          f"/api/sessions/{tool}/{sid}/{action}",
+                          body=body, timeout=timeout)
+
+    def host_settings(self, host, body):
+        body = body if isinstance(body, dict) else {}
+        if host == "local":
+            tool = body.get("tool")
+            return self.set_full_access(
+                tool if isinstance(tool, str) else "",
+                bool(body.get("enabled")))
+        return self.proxy(host, "POST", "/api/settings/full-access",
+                          body=body)
+
     def _control_view(self, s, d, alive_map):
         """The 'control' object for the detail endpoint."""
         if self.controller is None:
@@ -281,8 +409,14 @@ class Dashboard:
         out = []
         for s in sessions:
             d = self._decorate(s, alive_map, now)
+            d["host"] = "local"
             d["ai_summary"] = self._ai_summary(s, d["state"])
             out.append(d)
+        if self.hub is not None and self.hub.enabled:
+            for rs in self.hub.merged_sessions():
+                rs["ai_summary"] = self._ai_summary_remote(
+                    rs.get("host"), rs)
+                out.append(rs)
         sm = self.summarizer
         ctl = self.controller
         send_enabled = bool(ctl and not ctl.disabled)
@@ -296,6 +430,7 @@ class Dashboard:
                 "control_settings": {"full_access": fa,
                                      "full_access_allowed": fa_allowed,
                                      "send_enabled": send_enabled},
+                "hosts": self.hosts_info()["hosts"],
                 "sessions": out}
 
     def set_full_access(self, tool, enabled):
@@ -468,9 +603,25 @@ def make_handler(dashboard: Dashboard, token):
         # -- verbs --------------------------------------------------------
 
         def do_GET(self):
+            path, parts = self._route()
+            # unauthenticated health probe for tunnel checks (no data)
+            if path == "/healthz":
+                self._send_json({"ok": True})
+                return
             if not self._authorize():
                 return
-            path, parts = self._route()
+            if path == "/api/hosts":
+                self._send_json(dashboard.hosts_info())
+                return
+            if path == "/api/ssh-config-hosts":
+                self._send_json(dashboard.ssh_suggestions())
+                return
+            if len(parts) == 6 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "sessions":
+                status, payload = dashboard.host_session_get(
+                    parts[2], parts[4], parts[5])
+                self._send_json(payload, status=status)
+                return
             if path == "/" or path == "/index.html":
                 try:
                     with open(os.path.join(STATIC_DIR, "index.html"),
@@ -496,19 +647,51 @@ def make_handler(dashboard: Dashboard, token):
             self._send_json({"error": "not found"}, status=404)
 
         def do_POST(self):
-            if not self._authorize():
-                return
-            # Always consume the body first so HTTP/1.1 keep-alive does not
-            # mistake it for the next request line.
+            # Always consume the body first (even before auth) so HTTP/1.1
+            # keep-alive does not mistake it for the next request line.
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = 0
             raw = self.rfile.read(length) if length else b""
+            if not self._authorize():
+                return
             if not same_origin_ok(self):
                 self._send_json({"error": "forbidden origin"}, status=403)
                 return
             path, parts = self._route()
+
+            def _body():
+                if not raw:
+                    return {}
+                try:
+                    data = json.loads(raw.decode("utf-8", "replace"))
+                    return data if isinstance(data, dict) else {}
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    return {}
+
+            if path == "/api/hosts":
+                status, payload = dashboard.add_host(_body())
+                self._send_json(payload, status=status)
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] in ("connect", "disconnect", "reconnect",
+                                 "remove"):
+                status, payload = dashboard.host_action(parts[2], parts[3])
+                self._send_json(payload, status=status)
+                return
+            if len(parts) == 5 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "settings" and parts[4] == "full-access":
+                status, payload = dashboard.host_settings(parts[2],
+                                                          _body())
+                self._send_json(payload, status=status)
+                return
+            if len(parts) == 7 and parts[:2] == ["api", "hosts"] and \
+                    parts[3] == "sessions":
+                status, payload = dashboard.host_session_post(
+                    parts[2], parts[4], parts[5], parts[6], _body())
+                self._send_json(payload, status=status)
+                return
             if path == "/api/settings/full-access":
                 try:
                     body = json.loads(raw.decode("utf-8", "replace")) \

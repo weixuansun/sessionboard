@@ -20,6 +20,7 @@ import time
 
 from .control import Controller
 from .liveness import Liveness
+from .remote import Hub
 from .server import Dashboard, build_server, load_or_create_token
 from .store import StateStore
 from .summarizer import Summarizer
@@ -51,6 +52,11 @@ def primary_ips():
         except OSError:
             pass
     return ips
+
+
+def _write_port_file(path, port):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(str(port))
 
 
 def demo_fixtures_dir():
@@ -122,6 +128,12 @@ def main(argv=None):
     p.add_argument("--claude-bin", default="claude")
     p.add_argument("--codex-bin", default="codex")
     p.add_argument("--kimi-bin", default="kimi")
+    p.add_argument("--port-file", default=None,
+                   help="write the actually bound port to FILE after bind")
+    p.add_argument("--no-hosts", action="store_true",
+                   help="disable multi-host (hub) mode")
+    p.add_argument("--ssh-bin", default="ssh")
+    p.add_argument("--ssh-config", default="~/.ssh/config")
     args = p.parse_args(argv)
 
     if args.demo:
@@ -180,9 +192,16 @@ def main(argv=None):
     if args.now is not None:
         fixed = args.now
         now_fn = lambda: fixed
+    hub = None
+    if not args.no_hosts:
+        state_dir = os.path.dirname(store.path)
+        hub = Hub(os.path.join(state_dir, "hosts.json"), state_dir,
+                  ssh_bin=args.ssh_bin, ssh_config=args.ssh_config)
+
     dashboard = Dashboard(roots, store, liveness=liveness, now_fn=now_fn,
                           unread_hours=args.unread_hours,
-                          summarizer=summarizer, controller=controller)
+                          summarizer=summarizer, controller=controller,
+                          hub=hub)
 
     if args.demo and args.now is None:
         # Demo mode: pretend "now" is just after the latest fixture event,
@@ -203,6 +222,17 @@ def main(argv=None):
             load_or_create_token(args.token_file)
 
     httpd = build_server(args.host, args.port, dashboard, token)
+    bound_port = httpd.server_address[1]   # real port (also with --port 0)
+
+    if args.port_file:
+        try:
+            _write_port_file(args.port_file, httpd.server_address[1])
+        except OSError as e:
+            print(f"warning: cannot write --port-file: {e}",
+                  file=sys.stderr, flush=True)
+
+    if hub is not None:
+        hub.auto_connect()      # background; never blocks startup
 
     hostname = socket.gethostname()
     suffix = "" if token is None else f"?token={token}"
@@ -221,12 +251,12 @@ def main(argv=None):
             "toggle available"
         print(f"  chat control: enabled (tmux / headless resume; "
               f"full-access {fa})", flush=True)
-    print(f"  local:   http://127.0.0.1:{args.port}/{suffix}", flush=True)
+    print(f"  local:   http://127.0.0.1:{bound_port}/{suffix}", flush=True)
     if args.host == "0.0.0.0":
         for ip in primary_ips():
-            print(f"  network: http://{ip}:{args.port}/{suffix}", flush=True)
+            print(f"  network: http://{ip}:{bound_port}/{suffix}", flush=True)
         print(f"  hostname: {hostname}", flush=True)
-        print(f"  ssh tunnel: ssh -L {args.port}:127.0.0.1:{args.port} "
+        print(f"  ssh tunnel: ssh -L {bound_port}:127.0.0.1:{bound_port} "
               f"<user>@{hostname}", flush=True)
     try:
         httpd.serve_forever()

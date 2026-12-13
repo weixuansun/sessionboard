@@ -89,18 +89,16 @@ def _default_tmux_lister():
     return panes
 
 
+_ppid_source = None
+
+
 def _default_ppid_of(pid):
-    """Parent pid from /proc/<pid>/stat (parse after the last ')' because
-    comm may contain spaces/parens)."""
-    try:
-        with open(f"/proc/{pid}/stat", "r", encoding="utf-8",
-                  errors="replace") as f:
-            data = f.read()
-        rparen = data.rfind(")")
-        parts = data[rparen + 2:].split()
-        return int(parts[1])          # parts[0] is state, parts[1] is ppid
-    except (OSError, ValueError, IndexError):
-        return None
+    """Parent pid: /proc on Linux, ps map on macOS (shared ProcessSource)."""
+    global _ppid_source
+    if _ppid_source is None:
+        from .liveness import default_source
+        _ppid_source = default_source()
+    return _ppid_source.ppid_of(pid)
 
 
 class Controller:
